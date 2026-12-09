@@ -1,0 +1,348 @@
+- generic [ref=e3]:
+  - banner [ref=e4]:
+    - generic [ref=e5]:
+      - button "QS QS Platform" [ref=e6] [cursor=pointer]:
+        - generic [ref=e7]: QS
+        - generic [ref=e8]: QS Platform
+      - button "คลังเครื่องมือ PDF" [ref=e11] [cursor=pointer]
+      - generic [ref=e14]: แก้ไขข้อความใน PDF
+    - generic [ref=e15]:
+      - generic [ref=e16]:
+        - button "OCR บัญชี" [ref=e17] [cursor=pointer]
+        - button "ใบกำกับภาษี & เอกสาร" [ref=e22] [cursor=pointer]
+        - button "ภาษีหัก ณ ที่จ่าย (50 ทวิ)" [ref=e27] [cursor=pointer]
+        - button "เครื่องมือ PDF" [ref=e32] [cursor=pointer]
+        - button "สมุดรายชื่อ (Customers)" [ref=e36] [cursor=pointer]
+      - generic [ref=e43]: ประมวลผลในเครื่อง 100%
+  - generic [ref=e50]:
+    - complementary [ref=e51]:
+      - generic [ref=e52]:
+        - button "ดูคลังเครื่องมือทั้งหมด 49+" [ref=e53] [cursor=pointer]:
+          - generic [ref=e54]: ดูคลังเครื่องมือทั้งหมด
+          - generic [ref=e62]: 49+
+        - textbox "ค้นหาเครื่องมือจัดการ PDF" [ref=e67]:
+          - /placeholder: ค้นหาเครื่องมือด่วน...
+        - generic [ref=e68]:
+          - button "ทั้งหมด" [ref=e69] [cursor=pointer]
+          - button "ติดดาว" [ref=e70] [cursor=pointer]
+          - button "จัดการหน้า" [ref=e74] [cursor=pointer]
+          - button "แปลงไฟล์" [ref=e75] [cursor=pointer]
+          - button "แก้ไข & เซ็น" [ref=e76] [cursor=pointer]
+          - button "ความปลอดภัย" [ref=e77] [cursor=pointer]
+          - button "ธุรกิจ" [ref=e78] [cursor=pointer]
+      - navigation "รายการเครื่องมือ PDF" [ref=e79]:
+        - generic [ref=e80]:
+          - generic [ref=e81]: 1. จัดการหน้า
+          - generic [ref=e84]:
+            - button "รวมไฟล์ PDF รวมเร็วในเครื่อง" [ref=e85] [cursor=pointer]:
+              - generic [ref=e86]: รวมไฟล์ PDF
+              - generic [ref=e93]:
+                - generic [ref=e94]: รวมเร็วในเครื่อง
+                - button "ถอนปักหมุด" [ref=e95]
+            - button "จัดเรียง PDF สลับ/ลบ/หมุน" [ref=e98] [cursor=pointer]:
+              - generic [ref=e99]: จัดเรียง PDF
+              - generic [ref=e105]:
+                - generic [ref=e106]: สลับ/ลบ/หมุน
+                - button "ปักหมุดรายการโปรด" [ref=e107]
+            - button "แยก PDF แยกช่วงหน้า" [ref=e110] [cursor=pointer]:
+              - generic [ref=e111]: แยก PDF
+              - generic [ref=e120]:
+                - generic [ref=e121]: แยกช่วงหน้า
+                - button "ถอนปักหมุด" [ref=e122]
+            - button "ลบหน้า PDF ตัดหน้าทิ้ง" [ref=e125] [cursor=pointer]:
+              - generic [ref=e126]: ลบหน้า PDF
+              - generic [ref=e132]:
+                - generic [ref=e133]: ตัดหน้าทิ้ง
+                - button "ปักหมุดรายการโปรด" [ref=e134]
+            - button "หมุนหน้า PDF ปรับทิศทาง" [ref=e137] [cursor=pointer]:
+              - generic [ref=e138]: หมุนหน้า PDF
+              - generic [ref=e144]:
+                - generic [ref=e145]: ปรับทิศทาง
+                - button "ปักหมุดรายการโปรด" [ref=e146]
+            - button "หลายหน้าในแผ่นเดียว 2-Up / 4-Up" [ref=e149] [cursor=pointer]:
+              - generic [ref=e150]: หลายหน้าในแผ่นเดียว
+              - generic [ref=e158]:
+                - generic [ref=e159]: 2-Up / 4-Up
+                - button "ปักหมุดรายการโปรด" [ref=e160]
+            - button "เปลี่ยนขนาดหน้า A4 / Letter" [ref=e163] [cursor=pointer]:
+              - generic [ref=e164]: เปลี่ยนขนาดหน้า
+              - generic [ref=e172]:
+                - generic [ref=e173]: A4 / Letter
+                - button "ปักหมุดรายการโปรด" [ref=e174]
+            - button "แบ่งตามขนาดไฟล์ แบ่งตาม MB" [ref=e177] [cursor=pointer]:
+              - generic [ref=e178]: แบ่งตามขนาดไฟล์
+              - generic [ref=e187]:
+                - generic [ref=e188]: แบ่งตาม MB
+                - button "ปักหมุดรายการโปรด" [ref=e189]
+            - button "ตัดขอบหน้า ตัดขอบขาว/เงาดำ" [ref=e192] [cursor=pointer]:
+              - generic [ref=e193]: ตัดขอบหน้า
+              - generic [ref=e199]:
+                - generic [ref=e200]: ตัดขอบขาว/เงาดำ
+                - button "ปักหมุดรายการโปรด" [ref=e201]
+            - button "ลบหน้าว่าง ตรวจจับหน้าขาว" [ref=e204] [cursor=pointer]:
+              - generic [ref=e205]: ลบหน้าว่าง
+              - generic [ref=e211]:
+                - generic [ref=e212]: ตรวจจับหน้าขาว
+                - button "ปักหมุดรายการโปรด" [ref=e213]
+        - generic [ref=e216]:
+          - generic [ref=e217]: 2. แปลงไฟล์
+          - generic [ref=e220]:
+            - button "รูปภาพเป็น PDF รวมรูปเป็น PDF" [ref=e221] [cursor=pointer]:
+              - generic [ref=e222]: รูปภาพเป็น PDF
+              - generic [ref=e230]:
+                - generic [ref=e231]: รวมรูปเป็น PDF
+                - button "ปักหมุดรายการโปรด" [ref=e232]
+            - button "PDF เป็นรูปภาพ PNG / JPG" [ref=e235] [cursor=pointer]:
+              - generic [ref=e236]: PDF เป็นรูปภาพ
+              - generic [ref=e243]:
+                - generic [ref=e244]: PNG / JPG
+                - button "ปักหมุดรายการโปรด" [ref=e245]
+            - button "PDF เป็นภาพยาว ต่อภาพแนวดิ่ง" [ref=e248] [cursor=pointer]:
+              - generic [ref=e249]: PDF เป็นภาพยาว
+              - generic [ref=e257]:
+                - generic [ref=e258]: ต่อภาพแนวดิ่ง
+                - button "ปักหมุดรายการโปรด" [ref=e259]
+            - button "ดึงข้อความจาก PDF สกัดข้อความ" [ref=e262] [cursor=pointer]:
+              - generic [ref=e263]: ดึงข้อความจาก PDF
+              - generic [ref=e269]:
+                - generic [ref=e270]: สกัดข้อความ
+                - button "ปักหมุดรายการโปรด" [ref=e271]
+            - button "อ่านข้อความจากภาพ (OCR) ไทย/Eng OCR" [ref=e274] [cursor=pointer]:
+              - generic [ref=e275]: อ่านข้อความจากภาพ (OCR)
+              - generic [ref=e283]:
+                - generic [ref=e284]: ไทย/Eng OCR
+                - button "ปักหมุดรายการโปรด" [ref=e285]
+            - button "ลดขนาด PDF ลดขนาดไฟล์ 80%" [ref=e288] [cursor=pointer]:
+              - generic [ref=e289]: ลดขนาด PDF
+              - generic [ref=e297]:
+                - generic [ref=e298]: ลดขนาดไฟล์ 80%
+                - button "ถอนปักหมุด" [ref=e299]
+            - button "PDF สีเทาหรือขาวดำ ประหยัดหมึก" [ref=e302] [cursor=pointer]:
+              - generic [ref=e303]: PDF สีเทาหรือขาวดำ
+              - generic [ref=e309]:
+                - generic [ref=e310]: ประหยัดหมึก
+                - button "ปักหมุดรายการโปรด" [ref=e311]
+            - button "ลดขนาดรูปภาพ ย่อภาพเร็ว" [ref=e314] [cursor=pointer]:
+              - generic [ref=e315]: ลดขนาดรูปภาพ
+              - generic [ref=e323]:
+                - generic [ref=e324]: ย่อภาพเร็ว
+                - button "ปักหมุดรายการโปรด" [ref=e325]
+            - button "เปรียบเทียบ PDF เทียบ 2 ฉบับ" [ref=e328] [cursor=pointer]:
+              - generic [ref=e329]: เปรียบเทียบ PDF
+              - generic [ref=e336]:
+                - generic [ref=e337]: เทียบ 2 ฉบับ
+                - button "ปักหมุดรายการโปรด" [ref=e338]
+            - button "ภาพถ่ายเป็นเอกสารสแกน ปรับภาพสแกน" [ref=e341] [cursor=pointer]:
+              - generic [ref=e342]: ภาพถ่ายเป็นเอกสารสแกน
+              - generic [ref=e350]:
+                - generic [ref=e351]: ปรับภาพสแกน
+                - button "ปักหมุดรายการโปรด" [ref=e352]
+            - button "PDF เป็น Word เป็น .docx" [ref=e355] [cursor=pointer]:
+              - generic [ref=e356]: PDF เป็น Word
+              - generic [ref=e362]:
+                - generic [ref=e363]: เป็น .docx
+                - button "ปักหมุดรายการโปรด" [ref=e364]
+            - button "PDF เป็น Excel / สเตทเมนต์ OpenXML .xlsx" [ref=e367] [cursor=pointer]:
+              - generic [ref=e368]: PDF เป็น Excel / สเตทเมนต์
+              - generic [ref=e374]:
+                - generic [ref=e375]: OpenXML .xlsx
+                - button "ปักหมุดรายการโปรด" [ref=e376]
+            - button "Word เป็น PDF Word → PDF" [ref=e379] [cursor=pointer]:
+              - generic [ref=e380]: Word เป็น PDF
+              - generic [ref=e386]:
+                - generic [ref=e387]: Word → PDF
+                - button "ปักหมุดรายการโปรด" [ref=e388]
+            - button "Excel เป็น PDF Excel → PDF" [ref=e391] [cursor=pointer]:
+              - generic [ref=e392]: Excel เป็น PDF
+              - generic [ref=e398]:
+                - generic [ref=e399]: Excel → PDF
+                - button "ปักหมุดรายการโปรด" [ref=e400]
+            - button "PowerPoint เป็น PDF PPT → PDF" [ref=e403] [cursor=pointer]:
+              - generic [ref=e404]: PowerPoint เป็น PDF
+              - generic [ref=e410]:
+                - generic [ref=e411]: PPT → PDF
+                - button "ปักหมุดรายการโปรด" [ref=e412]
+            - button "แปล PDF บนอุปกรณ์ แปล 9 ภาษา" [ref=e415] [cursor=pointer]:
+              - generic [ref=e416]: แปล PDF บนอุปกรณ์
+              - generic [ref=e423]:
+                - generic [ref=e424]: แปล 9 ภาษา
+                - button "ปักหมุดรายการโปรด" [ref=e425]
+        - generic [ref=e428]:
+          - generic [ref=e429]: 3. แก้ไขและเซ็นชื่อ
+          - generic [ref=e432]:
+            - button "ใส่ลายน้ำ กันก๊อปปี้" [ref=e433] [cursor=pointer]:
+              - generic [ref=e434]: ใส่ลายน้ำ
+              - generic [ref=e440]:
+                - generic [ref=e441]: กันก๊อปปี้
+                - button "ปักหมุดรายการโปรด" [ref=e442]
+            - button "ใส่เลขหน้า รันเลขหน้าไทย/สากล" [ref=e445] [cursor=pointer]:
+              - generic [ref=e446]: ใส่เลขหน้า
+              - generic [ref=e452]:
+                - generic [ref=e453]: รันเลขหน้าไทย/สากล
+                - button "ปักหมุดรายการโปรด" [ref=e454]
+            - button "หัวกระดาษและท้ายกระดาษ หัว/ท้ายอัตโนมัติ" [ref=e457] [cursor=pointer]:
+              - generic [ref=e458]: หัวกระดาษและท้ายกระดาษ
+              - generic [ref=e464]:
+                - generic [ref=e465]: หัว/ท้ายอัตโนมัติ
+                - button "ปักหมุดรายการโปรด" [ref=e466]
+            - button "กรอกแบบฟอร์ม PDF ยอดฮิต" [ref=e469] [cursor=pointer]:
+              - generic [ref=e470]: กรอกแบบฟอร์ม PDF
+              - generic [ref=e477]:
+                - generic [ref=e478]: ยอดฮิต
+                - button "ถอนปักหมุด" [ref=e479]
+            - button "แก้ไขข้อความใน PDF แก้คำผิด" [ref=e482] [cursor=pointer]:
+              - generic [ref=e483]: แก้ไขข้อความใน PDF
+              - generic [ref=e490]:
+                - generic [ref=e491]: แก้คำผิด
+                - button "ปักหมุดรายการโปรด" [ref=e492]
+            - button "ลบลายน้ำ ลบลายน้ำกวนตา" [ref=e495] [cursor=pointer]:
+              - generic [ref=e496]: ลบลายน้ำ
+              - generic [ref=e502]:
+                - generic [ref=e503]: ลบลายน้ำกวนตา
+                - button "ปักหมุดรายการโปรด" [ref=e504]
+            - button "เซ็นชื่อ PDF เซ็นสด/ตรายาง" [ref=e507] [cursor=pointer]:
+              - generic [ref=e508]: เซ็นชื่อ PDF
+              - generic [ref=e516]:
+                - generic [ref=e517]: เซ็นสด/ตรายาง
+                - button "ปักหมุดรายการโปรด" [ref=e518]
+            - button "ประทับรูปภาพ ประทับตราบริษัท" [ref=e521] [cursor=pointer]:
+              - generic [ref=e522]: ประทับรูปภาพ
+              - generic [ref=e528]:
+                - generic [ref=e529]: ประทับตราบริษัท
+                - button "ปักหมุดรายการโปรด" [ref=e530]
+            - button "ปิดทับข้อมูลถาวร PDPA Masking" [ref=e533] [cursor=pointer]:
+              - generic [ref=e534]: ปิดทับข้อมูลถาวร
+              - generic [ref=e542]:
+                - generic [ref=e543]: PDPA Masking
+                - button "ปักหมุดรายการโปรด" [ref=e544]
+            - button "สร้างฟอร์ม PDF สร้าง Form Fields" [ref=e547] [cursor=pointer]:
+              - generic [ref=e548]: สร้างฟอร์ม PDF
+              - generic [ref=e555]:
+                - generic [ref=e556]: สร้าง Form Fields
+                - button "ปักหมุดรายการโปรด" [ref=e557]
+            - button "ซ่อมลายน้ำในภาพ PDF รีทัชภาพสแกน" [ref=e560] [cursor=pointer]:
+              - generic [ref=e561]: ซ่อมลายน้ำในภาพ PDF
+              - generic [ref=e567]:
+                - generic [ref=e568]: รีทัชภาพสแกน
+                - button "ปักหมุดรายการโปรด" [ref=e569]
+            - button "แก้ข้อความใน PDF สแกน OCR Whiteout" [ref=e572] [cursor=pointer]:
+              - generic [ref=e573]: แก้ข้อความใน PDF สแกน
+              - generic [ref=e580]:
+                - generic [ref=e581]: OCR Whiteout
+                - button "ปักหมุดรายการโปรด" [ref=e582]
+        - generic [ref=e585]:
+          - generic [ref=e586]: 4. ความปลอดภัย
+          - generic [ref=e589]:
+            - button "ปลดล็อกรหัสผ่าน PDF ปลดล็อกรหัส" [ref=e590] [cursor=pointer]:
+              - generic [ref=e591]: ปลดล็อกรหัสผ่าน PDF
+              - generic [ref=e597]:
+                - generic [ref=e598]: ปลดล็อกรหัส
+                - button "ปักหมุดรายการโปรด" [ref=e599]
+            - button "ลบข้อมูลเมตา (PDPA) PDPA Zero Leak" [ref=e602] [cursor=pointer]:
+              - generic [ref=e603]: ลบข้อมูลเมตา (PDPA)
+              - generic [ref=e609]:
+                - generic [ref=e610]: PDPA Zero Leak
+                - button "ปักหมุดรายการโปรด" [ref=e611]
+            - button "ตรวจ PDF ก่อนส่ง Security Audit" [ref=e614] [cursor=pointer]:
+              - generic [ref=e615]: ตรวจ PDF ก่อนส่ง
+              - generic [ref=e622]:
+                - generic [ref=e623]: Security Audit
+                - button "ปักหมุดรายการโปรด" [ref=e624]
+            - button "ตั้งรหัสผ่าน PDF เข้ารหัส AES-256" [ref=e627] [cursor=pointer]:
+              - generic [ref=e628]: ตั้งรหัสผ่าน PDF
+              - generic [ref=e634]:
+                - generic [ref=e635]: เข้ารหัส AES-256
+                - button "ปักหมุดรายการโปรด" [ref=e636]
+            - button "ซ่อมโครงสร้าง PDF กู้คืนอัจฉริยะ" [ref=e639] [cursor=pointer]:
+              - generic [ref=e640]: ซ่อมโครงสร้าง PDF
+              - generic [ref=e645]:
+                - generic [ref=e646]: กู้คืนอัจฉริยะ
+                - button "ปักหมุดรายการโปรด" [ref=e647]
+            - button "เตรียม PDF สำหรับเว็บ Fast Web View" [ref=e650] [cursor=pointer]:
+              - generic [ref=e651]: เตรียม PDF สำหรับเว็บ
+              - generic [ref=e657]:
+                - generic [ref=e658]: Fast Web View
+                - button "ปักหมุดรายการโปรด" [ref=e659]
+            - button "เซ็นด้วยใบรับรองดิจิทัล PKCS#12 Cert" [ref=e662] [cursor=pointer]:
+              - generic [ref=e663]: เซ็นด้วยใบรับรองดิจิทัล
+              - generic [ref=e671]:
+                - generic [ref=e672]: PKCS#12 Cert
+                - button "ปักหมุดรายการโปรด" [ref=e673]
+        - generic [ref=e676]:
+          - generic [ref=e677]: 5. เอกสารและธุรกิจ
+          - generic [ref=e680]:
+            - button "สร้างใบเสนอราคา คำนวณ VAT 7%" [ref=e681] [cursor=pointer]:
+              - generic [ref=e682]: สร้างใบเสนอราคา
+              - generic [ref=e687]:
+                - generic [ref=e688]: คำนวณ VAT 7%
+                - button "ปักหมุดรายการโปรด" [ref=e689]
+            - button "แม่แบบเอกสาร 18 เทมเพลต" [ref=e692] [cursor=pointer]:
+              - generic [ref=e693]: แม่แบบเอกสาร
+              - generic [ref=e701]:
+                - generic [ref=e702]: 18 เทมเพลต
+                - button "ปักหมุดรายการโปรด" [ref=e703]
+            - button "สร้าง QR Code PNG / PDF" [ref=e706] [cursor=pointer]:
+              - generic [ref=e707]: สร้าง QR Code
+              - generic [ref=e716]:
+                - generic [ref=e717]: PNG / PDF
+                - button "ปักหมุดรายการโปรด" [ref=e718]
+            - button "สร้าง Barcode CODE128/EAN-13" [ref=e721] [cursor=pointer]:
+              - generic [ref=e722]: สร้าง Barcode
+              - generic [ref=e726]:
+                - generic [ref=e727]: CODE128/EAN-13
+                - button "ปักหมุดรายการโปรด" [ref=e728]
+    - main [ref=e731]:
+      - generic [ref=e733]:
+        - button "ย้อนกลับ" [ref=e734] [cursor=pointer]
+        - generic [ref=e743]:
+          - generic [ref=e744]:
+            - heading "เข้าไปแก้ไขคำผิดหรือข้อความเดิม โดยใช้ฟอนต์เดิมของเอกสาร" [level=1] [ref=e745]
+            - generic [ref=e746]: Edit PDF text
+          - paragraph [ref=e747]: คลิกเลือกกล่องข้อความเพื่อแก้คำผิด เปลี่ยนตัวเลข หรือเพิ่มข้อความใหม่โดยไม่ทำให้เลย์เอาต์หน้ากระดาษเสีย
+      - generic [ref=e749]:
+        - generic [ref=e750] [cursor=pointer]:
+          - heading "เลือกไฟล์ PDF ที่ต้องการแก้ไขคำผิด" [level=2] [ref=e756]
+          - paragraph [ref=e757]: คลิกแก้ข้อความเดิมได้โดยตรง พร้อมระบบจับคู่ฟอนต์อัตโนมัติ
+          - generic [ref=e758]: เลือกไฟล์จากคอมพิวเตอร์
+          - generic [ref=e762]:
+            - generic [ref=e763]: รองรับไฟล์มาตรฐาน .PDF
+            - generic [ref=e764]: ลากและวางไฟล์ลงในกรอบนี้ได้ทันที
+        - generic [ref=e765]:
+          - generic [ref=e766]:
+            - generic [ref=e767]: สลับเครื่องมือยอดนิยมด่วน
+            - button "เปิดคลังเครื่องมือทั้งหมด (49+)" [ref=e772] [cursor=pointer]
+          - generic [ref=e776]:
+            - button "รวมไฟล์ PDF Merge PDF" [ref=e777] [cursor=pointer]:
+              - generic [ref=e783]:
+                - generic [ref=e784]: รวมไฟล์ PDF
+                - generic [ref=e785]: Merge PDF
+            - button "แยก PDF Split PDF" [ref=e786] [cursor=pointer]:
+              - generic [ref=e794]:
+                - generic [ref=e795]: แยก PDF
+                - generic [ref=e796]: Split PDF
+            - button "ลดขนาด PDF Compress PDF" [ref=e797] [cursor=pointer]:
+              - generic [ref=e804]:
+                - generic [ref=e805]: ลดขนาด PDF
+                - generic [ref=e806]: Compress PDF
+            - button "ใส่ลายน้ำ Add watermark" [ref=e807] [cursor=pointer]:
+              - generic [ref=e812]:
+                - generic [ref=e813]: ใส่ลายน้ำ
+                - generic [ref=e814]: Add watermark
+    - complementary [ref=e815]:
+      - generic [ref=e816]:
+        - generic [ref=e820]:
+          - heading "ตั้งค่าเครื่องมือ" [level=2] [ref=e821]
+          - paragraph [ref=e822]: สตูดิโอแก้ไขข้อความ
+        - generic [ref=e823]: พร้อมทำงาน
+      - generic [ref=e825]:
+        - generic [ref=e826]:
+          - text: ✏️
+          - strong [ref=e827]: "แก้ไขข้อความใน PDF:"
+          - text: แก้ไขคำผิด ตัวเลข หรือข้อความเดิม โดยระบบจะลบข้อความเดิมและพิมพ์ข้อความใหม่ทับตำแหน่งเดิม
+        - generic [ref=e828]:
+          - generic [ref=e829]: หน้าที่ต้องการแก้ไข
+          - spinbutton [ref=e830]: "1"
+        - generic [ref=e831]:
+          - generic [ref=e832]: ข้อความใหม่ที่ต้องการใส่แทนที่
+          - textbox "ระบุข้อความใหม่..." [ref=e833]: ข้อความใหม่ที่แก้ไขแล้ว
+      - button "บันทึกข้อความและดาวน์โหลด PDF" [disabled] [ref=e835] [cursor=pointer]

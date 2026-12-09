@@ -1,0 +1,141 @@
+import axios from 'axios';
+
+const getBaseUrl = () => {
+  const host = typeof window !== 'undefined' ? window.location.hostname : 'localhost';
+  return `http://${host}:8000/api/wht`;
+};
+
+export interface CompanyProfile {
+  name: string;
+  tax_id: string;
+  address: string;
+  signer_name: string;
+  book_no: string;
+  condition: string; // 1 = หัก ณ ที่จ่าย
+  is_juristic: boolean;
+}
+
+export interface WhtFormData {
+  book_no: string;
+  doc_no: string;
+  payer_name: string;
+  payer_tax_id: string;
+  payer_address: string;
+  payee_name: string;
+  payee_tax_id: string;
+  payee_address: string;
+  tax_form_type: string; // 'PND53' | 'PND3' | 'PND1' | 'PND2'
+  income_category?: string; // "1" to "6"
+  income_description: string;
+  raw_invoice_description?: string; // Full text from original invoice / PDF
+  tax_rate_percent: number;
+  tax_base_amount: number;
+  wht_amount: number;
+  vat_amount?: number;
+  grand_total?: number;
+  payment_date: string;
+  document_date: string;
+  cert_date: string;
+  payer_condition: string;
+  signer_name: string;
+  wht_baht_text?: string;
+  slip_matched?: boolean;
+  slip_transferred_amount?: number;
+  slip_transaction_ref?: string;
+}
+
+export interface AuditTraceItem {
+  target_field: string;
+  value: string;
+  source_type: string;
+  source_document: string;
+  source_file: string;
+  accounting_rationale: string;
+  raw_extracted?: any;
+  tax_rule?: any;
+}
+
+export interface AuditTrail {
+  certificate_no: string;
+  traces: AuditTraceItem[];
+  verified_status: string;
+}
+
+export interface FieldQA {
+  is_valid: boolean;
+  errors: string[];
+}
+
+export interface ExtractResponse {
+  status: string;
+  raw_extractions: any[];
+  merged_form: WhtFormData;
+  audit_trail?: AuditTrail;
+  field_qa?: FieldQA;
+}
+
+export interface ModelOption {
+  id: string;
+  name: string;
+  badge: string;
+  description: string;
+}
+
+export interface AvailableModelsResponse {
+  current: string;
+  models: ModelOption[];
+}
+
+export const whtApi = {
+  getAvailableModels: async (): Promise<AvailableModelsResponse> => {
+    const res = await axios.get(`${getBaseUrl()}/models`);
+    return res.data;
+  },
+
+  getCompanyProfile: async (): Promise<CompanyProfile> => {
+    const res = await axios.get(`${getBaseUrl()}/company-profile`);
+    return res.data;
+  },
+
+  saveCompanyProfile: async (profile: CompanyProfile): Promise<CompanyProfile> => {
+    const res = await axios.post(`${getBaseUrl()}/company-profile`, profile);
+    return res.data;
+  },
+
+  extractDocuments: async (files: File[], model?: string): Promise<ExtractResponse> => {
+    const formData = new FormData();
+    files.forEach(file => {
+      formData.append('files', file);
+    });
+    if (model) {
+      formData.append('model', model);
+    }
+    const res = await axios.post(`${getBaseUrl()}/extract`, formData, {
+      headers: {
+        'Content-Type': 'multipart/form-data',
+      },
+    });
+    return res.data;
+  },
+
+  calculate: async (tax_base_amount: number, tax_rate_percent: number, vat_rate_percent = 7) => {
+    const res = await axios.post(`${getBaseUrl()}/calculate`, {
+      tax_base_amount,
+      tax_rate_percent,
+      vat_rate_percent,
+    });
+    return res.data;
+  },
+
+  validateForm: async (formData: WhtFormData): Promise<FieldQA> => {
+    const res = await axios.post(`${getBaseUrl()}/validate`, formData);
+    return res.data;
+  },
+
+  generatePdfBlob: async (formData: WhtFormData): Promise<Blob> => {
+    const res = await axios.post(`${getBaseUrl()}/generate-pdf`, formData, {
+      responseType: 'blob',
+    });
+    return res.data;
+  },
+};

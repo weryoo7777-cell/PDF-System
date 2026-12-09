@@ -1,0 +1,301 @@
+@import url('https://fonts.googleapis.com/css2?family=Sarabun:ital,wght@0,100;0,200;0,300;0,400;0,500;0,600;0,700;1,100;1,200;1,300;1,400;1,500;1,600;1,700&display=swap');
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+html, body, #root {
+  width: 100%;
+  max-width: 100vw;
+  overflow-x: hidden;
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+}
+
+*, *::before, *::after {
+  box-sizing: inherit;
+}
+
+/* SortableJS iLovePDF Ghost and Chosen Classes */
+/* iLovePDF Signature Animated Drag & Drop Styling */
+.organize-grid-container {
+  counter-reset: live-page-slot;
+}
+
+.sortable-page-card {
+  counter-increment: live-page-slot;
+  transition: transform 260ms cubic-bezier(0.2, 0, 0, 1), box-shadow 200ms ease, opacity 200ms ease;
+  will-change: transform;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/* Real-time 60fps CSS Counter Badge for live numbering during drag */
+.live-slot-badge::before {
+  content: "#" counter(live-page-slot);
+}
+
+.ilovepdf-ghost-slot {
+  border: 2px dashed #f43f5e !important;
+  background-color: rgba(255, 241, 242, 0.75) !important;
+  border-radius: 1rem !important;
+  opacity: 0.85 !important;
+  box-shadow: inset 0 0 16px rgba(244, 63, 94, 0.25) !important;
+  position: relative !important;
+  transition: transform 260ms cubic-bezier(0.2, 0, 0, 1) !important;
+}
+
+.ilovepdf-ghost-slot * {
+  opacity: 0.2 !important;
+}
+
+/* Page Ghost Slot: The drop target opening to receive the dragged page */
+.ilovepdf-page-ghost-slot {
+  border: 2px dashed #0284c7 !important;
+  background-color: rgba(224, 242, 254, 0.75) !important;
+  border-radius: 1rem !important;
+  opacity: 0.92 !important;
+  box-shadow: inset 0 0 20px rgba(14, 165, 233, 0.3), 0 8px 24px rgba(14, 165, 233, 0.15) !important;
+  position: relative !important;
+  transform: scale(0.98) !important;
+  transition: transform 260ms cubic-bezier(0.2, 0, 0, 1) !important;
+}
+
+.ilovepdf-page-ghost-slot::after {
+  content: "แทนตำแหน่งนี้";
+  position: absolute;
+  bottom: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: #0284c7;
+  color: white;
+  font-size: 10px;
+  font-weight: 800;
+  padding: 2px 10px;
+  border-radius: 9999px;
+  white-space: nowrap;
+  box-shadow: 0 2px 8px rgba(14, 165, 233, 0.4);
+  pointer-events: none;
+}
+
+.ilovepdf-page-ghost-slot * {
+  opacity: 0.15 !important;
+}
+
+/* Chosen Card: The instant the user clicks and starts dragging */
+.ilovepdf-chosen-card {
+  cursor: grabbing !important;
+  transform: scale(1.05) translateY(-4px) !important;
+  box-shadow: 0 20px 30px -10px rgba(15, 23, 42, 0.28), 0 0 0 2px rgba(14, 165, 233, 0.6) !important;
+  z-index: 50 !important;
+  transition: transform 150ms ease, box-shadow 150ms ease !important;
+}
+
+/* Dragging Card: Floating smoothly with the mouse */
+.ilovepdf-dragging-card {
+  opacity: 0.98 !important;
+  transform: scale(1.06) rotate(1.5deg) translateY(-6px) !important;
+  box-shadow: 0 25px 35px -10px rgba(15, 23, 42, 0.35), 0 0 0 2px rgba(14, 165, 233, 0.8) !important;
+  cursor: grabbing !important;
+}
+
+/* Displaced Card Depth Effect: While dragging is active, cards moving out of the way show 3D depth */
+.organize-grid-container.is-dragging-active .sortable-page-card:not(.ilovepdf-chosen-card):not(.ilovepdf-page-ghost-slot) {
+  transition: transform 260ms cubic-bezier(0.2, 0, 0, 1), opacity 200ms ease, box-shadow 200ms ease !important;
+}
+
+/* Accessibility: Respect prefers-reduced-motion */
+@media (prefers-reduced-motion: reduce) {
+  .sortable-page-card,
+  .ilovepdf-page-ghost-slot,
+  .ilovepdf-chosen-card,
+  .ilovepdf-dragging-card {
+    transition: none !important;
+    animation: none !important;
+  }
+}
+
+
+/* ============================================================
+   ลากเรียงการ์ดไฟล์ (รวม PDF / รูปเป็น PDF) — ลื่นแบบ iLovePDF
+   Sortable ใช้ transform (inline) ขยับการ์ด → ที่นี่ใช้ scale/rotate/translate แยก ไม่ชน transform
+   ============================================================ */
+/* การ์ดที่ลอยตามเมาส์ (โคลนบน body) */
+.qs-sort-floating {
+  opacity: 0.85 !important;
+  scale: 1.05;
+  rotate: 2deg;
+  box-shadow: 0 28px 40px -14px rgba(15, 23, 42, 0.38), 0 0 0 2px rgba(239, 68, 68, 0.6) !important;
+  cursor: grabbing !important;
+  z-index: 9999 !important;
+  pointer-events: none;
+  transition: scale 90ms ease-out, rotate 90ms ease-out !important;
+}
+/* ช่องปลายทางที่การ์ดจะลงไป */
+.qs-sort-ghost {
+  background-color: rgba(254, 242, 242, 0.75) !important;
+  border: 2px dashed #ef4444 !important;
+  box-shadow: inset 0 0 18px rgba(239, 68, 68, 0.18) !important;
+  translate: none !important;
+}
+.qs-sort-ghost > * {
+  opacity: 0 !important;
+}
+/* ระหว่างลาก: ปิดเอฟเฟกต์ลอยตอน hover ของการ์ดอื่น ให้เลื่อนหลบอย่างเดียว */
+.qs-sort-active .sortable-file-card {
+  translate: none !important;
+}
+body.qs-sort-grabbing,
+body.qs-sort-grabbing * {
+  cursor: grabbing !important;
+  user-select: none !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  .qs-sort-floating { scale: 1; rotate: 0deg; transition: none !important; }
+}
+
+/* ============================================================
+   การ์ดไฟล์ PDF (หน้ารวม PDF) — ลากสลับลำดับแบบ native HTML5 (SortableJS)
+   ============================================================ */
+.pdf-merge-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 18px; /* ที่ว่างให้ tooltip เหนือการ์ดแถวแรก */
+}
+.pdf-file-card {
+  position: relative;
+  width: 198px;
+  height: 244px;
+  box-sizing: border-box;
+  background: #fcfcfc;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  box-shadow: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 8px 8px 10px;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.pdf-file-card__thumb {
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.pdf-file-card__thumb img {
+  max-width: 180px;
+  max-height: 100%;
+  object-fit: contain;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.14);
+  transition: transform 200ms ease-out;
+  pointer-events: none;
+}
+.pdf-file-card__name {
+  width: 100%;
+  margin: 8px 0 0;
+  font-size: 13px;
+  color: #555;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* ปุ่มวงกลมมุมขวาบน */
+.pdf-file-card__actions {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 2;
+  display: flex;
+  gap: 4px;
+  opacity: 0;
+  transition: opacity 200ms ease;
+}
+.pdf-file-card__btn {
+  width: 26px;
+  height: 26px;
+  border-radius: 9999px;
+  background: #ebebf5;
+  color: #47474f;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  cursor: pointer;
+}
+.pdf-file-card__btn:hover {
+  background: #dcdcea;
+  color: #1f1f25;
+}
+/* tooltip เหนือการ์ด กึ่งกลาง + หางสามเหลี่ยมชี้ลง */
+.pdf-file-card__tip {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 3;
+  background: #a4a2aa;
+  color: #fff;
+  font-weight: 700;
+  font-size: 13px;
+  line-height: 1.3;
+  padding: 4px 8px;
+  border-radius: 4px;
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 200ms ease;
+}
+.pdf-file-card__tip::after {
+  content: "";
+  position: absolute;
+  top: 100%;
+  left: 50%;
+  transform: translateX(-50%);
+  border: 5px solid transparent;
+  border-top-color: #a4a2aa;
+}
+/* hover (เมื่อไม่ได้ลาก) */
+.pdf-merge-grid:not(.is-sorting) .pdf-file-card:hover {
+  border: 1px solid #c9c8d0;
+  cursor: move;
+}
+.pdf-merge-grid:not(.is-sorting) .pdf-file-card:hover .pdf-file-card__actions,
+.pdf-merge-grid:not(.is-sorting) .pdf-file-card:hover .pdf-file-card__tip {
+  opacity: 1;
+}
+@media (hover: none) {
+  .pdf-merge-grid:not(.is-sorting) .pdf-file-card__actions { opacity: 1; }
+}
+/* เลือกการ์ดก่อนเริ่มลาก: ใส่กรอบเส้นประ ให้ภาพลากของเบราว์เซอร์ติดกรอบ + ไม่มี tooltip/ปุ่ม */
+.pdf-file-card.is-chosen {
+  border: 1px dashed #f19a95 !important;
+}
+.pdf-file-card.is-chosen .pdf-file-card__actions,
+.pdf-file-card.is-chosen .pdf-file-card__tip {
+  opacity: 0 !important;
+  transition: none !important;
+}
+/* การ์ดต้นทางที่ค้างในแถว = ช่องว่างที่จะวาง */
+.pdf-file-card.is-placeholder {
+  background: transparent !important;
+  border: 1px dashed #e0524a !important;
+  border-radius: 8px;
+}
+.pdf-file-card.is-placeholder > * {
+  opacity: 0 !important;
+}
+/* ระหว่างลาก: ซ่อน tooltip และปุ่มทั้งหมด */
+.pdf-merge-grid.is-sorting .pdf-file-card__actions,
+.pdf-merge-grid.is-sorting .pdf-file-card__tip {
+  opacity: 0 !important;
+}
+.pdf-merge-grid.is-sorting .pdf-file-card {
+  cursor: move;
+}
