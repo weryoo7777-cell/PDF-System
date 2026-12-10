@@ -216,12 +216,12 @@ interface ToolMeta {
   ctaLabel: string;
 }
 
-const TOOL_CATEGORIES: { id: ToolCategory; label: string; shortLabel: string; dotColor: string }[] = [
-  { id: 'pages', label: '1. จัดการหน้า', shortLabel: 'จัดการหน้า', dotColor: 'bg-sky-500' },
-  { id: 'convert', label: '2. แปลงไฟล์', shortLabel: 'แปลงไฟล์', dotColor: 'bg-teal-500' },
-  { id: 'edit_sign', label: '3. แก้ไขและเซ็นชื่อ', shortLabel: 'แก้ไข & เซ็น', dotColor: 'bg-violet-500' },
-  { id: 'security', label: '4. ความปลอดภัย', shortLabel: 'ความปลอดภัย', dotColor: 'bg-indigo-500' },
-  { id: 'business', label: '5. เอกสารและธุรกิจ', shortLabel: 'ธุรกิจ', dotColor: 'bg-amber-500' },
+const TOOL_CATEGORIES: { id: ToolCategory; label: string }[] = [
+  { id: 'pages', label: 'จัดการหน้า' },
+  { id: 'convert', label: 'แปลงไฟล์' },
+  { id: 'edit_sign', label: 'แก้ไขและเซ็นชื่อ' },
+  { id: 'security', label: 'ความปลอดภัย' },
+  { id: 'business', label: 'เอกสารและธุรกิจ' },
 ];
 
 const TOOL_CATALOG: ToolMeta[] = [
@@ -3294,7 +3294,7 @@ export default function PdfTools() {
                       : 'bg-white/95 text-slate-700 border border-slate-200/90 hover:border-indigo-300 hover:text-indigo-700 shadow-sm'
                   }`}
                 >
-                  ทั้งหมด ({TOOL_CATALOG.length})
+                  ทั้งหมด
                 </button>
                 <button
                   type="button"
@@ -3310,25 +3310,22 @@ export default function PdfTools() {
                     className={hubCategory === 'favorites' ? 'fill-amber-300 text-amber-300' : 'fill-slate-500 text-slate-500'}
                     aria-hidden="true"
                   />
-                  <span>รายการโปรด ({TOOL_CATALOG.filter(t => favoriteTools.includes(t.id)).length})</span>
+                  <span>รายการโปรด</span>
                 </button>
-                {TOOL_CATEGORIES.map(cat => {
-                  const count = TOOL_CATALOG.filter(t => t.category === cat.id).length;
-                  return (
-                    <button
-                      key={cat.id}
-                      type="button"
-                      onClick={() => setHubCategory(cat.id)}
-                      className={`px-4 py-1.5 rounded-full text-xs font-bold whitespace-nowrap transition-all cursor-pointer ${
-                        hubCategory === cat.id
-                          ? 'bg-[#1E3A8A] text-white shadow-sm'
-                          : 'bg-white/95 text-slate-700 border border-slate-200/90 hover:border-indigo-300 hover:text-indigo-700 shadow-sm'
-                      }`}
-                    >
-                      {cat.label} ({count})
-                    </button>
-                  );
-                })}
+                {TOOL_CATEGORIES.map(cat => (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    onClick={() => setHubCategory(cat.id)}
+                    className={`px-4 py-1.5 rounded-full text-xs font-bold whitespace-nowrap transition-all cursor-pointer ${
+                      hubCategory === cat.id
+                        ? 'bg-[#1E3A8A] text-white shadow-sm'
+                        : 'bg-white/95 text-slate-700 border border-slate-200/90 hover:border-indigo-300 hover:text-indigo-700 shadow-sm'
+                    }`}
+                  >
+                    {cat.label}
+                  </button>
+                ))}
               </div>
             </div>
 
@@ -3340,7 +3337,7 @@ export default function PdfTools() {
                     <div className="w-6 h-6 rounded-lg bg-amber-100 text-amber-600 flex items-center justify-center">
                       <Star size={14} className="fill-amber-500 text-amber-500" aria-hidden="true" />
                     </div>
-                    <h2 className="text-sm font-extrabold text-slate-800">
+                    <h2 className="font-heading text-lg sm:text-xl font-bold tracking-tight text-slate-900">
                       เครื่องมือที่ปักหมุดไว้ (Pinned Favorites)
                     </h2>
                   </div>
@@ -3435,11 +3432,11 @@ export default function PdfTools() {
                   if (catTools.length === 0) return null;
 
                   return (
-                    <section key={cat.id} className="space-y-3">
-                      <div className="flex items-center gap-2.5">
-                        <span className={`w-2.5 h-2.5 rounded-full ${cat.dotColor}`} aria-hidden="true" />
-                        <h2 className="text-sm font-extrabold text-slate-800">{cat.label}</h2>
-                        <span className="text-xs font-mono text-slate-400">({catTools.length})</span>
+                    <section key={cat.id} className="space-y-4">
+                      <div className="pt-1">
+                        <h2 className="font-heading text-xl sm:text-2xl font-bold tracking-tight text-slate-900">
+                          {cat.label}
+                        </h2>
                       </div>
 
                       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
