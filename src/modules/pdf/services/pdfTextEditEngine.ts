@@ -12,7 +12,7 @@
  */
 import {
   PDFDocument, PDFName, PDFDict, PDFArray, PDFRawStream, PDFRef, PDFNumber,
-  PDFHexString, PDFString, decodePDFRawStream, StandardFontEmbedder, StandardFonts,
+  PDFHexString, PDFString, PDFOperator, decodePDFRawStream, StandardFontEmbedder, StandardFonts,
 } from 'pdf-lib';
 
 /** แปลง byte ดิบเป็น binary string แบบ 1:1 (0x00–0xFF ตรงทุกค่า ห้ามใช้ TextDecoder('latin1') เพราะเบราว์เซอร์แปลงเป็น windows-1252 ทำให้ byte 0x80–0x9F เพี้ยน) */
@@ -3235,6 +3235,20 @@ function collectVerticalRules(ops: CsOp[]): { x: number; y1: number; y2: number 
         for (const s of pending) {
           if (Math.abs(s.x1 - s.x2) < 1.2 && Math.abs(s.y1 - s.y2) > 6) out.push({ x: (s.x1 + s.x2) / 2, y1: Math.min(s.y1, s.y2), y2: Math.max(s.y1, s.y2) });
         }
+        // ช่องสี่เหลี่ยมที่วาดด้วยเส้น m/l 4 ด้านแทนคำสั่ง re (เช่น ช่องติ๊ก ☐ ในใบเสร็จ/ใบกำกับภาษี)
+        if (pending.length === 4) {
+          let hCnt = 0, vCnt = 0;
+          for (const s of pending) {
+            if (Math.abs(s.y1 - s.y2) < 0.8 && Math.abs(s.x1 - s.x2) >= 4) hCnt++;
+            else if (Math.abs(s.x1 - s.x2) < 0.8 && Math.abs(s.y1 - s.y2) >= 4) vCnt++;
+          }
+          if (hCnt === 2 && vCnt === 2) {
+            const xs = pending.flatMap(s => [s.x1, s.x2]);
+            const ys = pending.flatMap(s => [s.y1, s.y2]);
+            const x1 = Math.min(...xs), x2 = Math.max(...xs), y1 = Math.min(...ys), y2 = Math.max(...ys);
+            if (x2 - x1 >= 5 && y2 - y1 >= 5) lastRects.push({ x1, y1, x2, y2 });
+          }
+        }
         pending.length = 0; cur = null; pathStart = null;
         break;
       case 'n': pending.length = 0; cur = null; pathStart = null; break;
@@ -3541,6 +3555,8 @@ export async function drawMark(
   const thickness = Math.max(0.8, s * 0.12);
   const line = (sx: number, sy: number, ex: number, ey: number) =>
     page.drawLine({ start: { x: sx, y: sy }, end: { x: ex, y: ey }, thickness, color: rgb(0, 0, 0), lineCap: LineCapStyle.Round });
+  // ห่อเครื่องหมายด้วย Marked Content (/QSMark BMC ... EMC) เพื่อให้ตอน "ลบ" ลบเฉพาะเครื่องหมายจริง ๆ ไม่แตะขอบช่องเดิม
+  page.pushOperators(PDFOperator.of('BMC' as any, [PDFName.of('QSMark')]));
   if (kind === 'cross') {
     line(l, b, r, t);
     line(l, t, r, b);
@@ -3550,14 +3566,15 @@ export async function drawMark(
     line(l, cy, mx, b);
     line(mx, b, r, t);
   }
+  page.pushOperators(PDFOperator.of('EMC' as any));
   return doc.save({ useObjectStreams: false });
 }
 
 /**
  * ลบเครื่องหมายในกรอบ rect (user space ของหน้า):
- * - รูปที่วาด (เส้น/รูปทรง เช่น กากบาท ติ๊กถูก) ที่ทุกจุดอยู่ในกรอบ — ทั้งใน content ของหน้าและในชั้น Form XObject
- *   เส้นขอบช่องเองอยู่บนขอบ (นอกกรอบด้านใน) จึงไม่ถูกลบ
- * - ตัวอักษรที่อยู่ในกรอบ (เช่น "X" ที่พิมพ์เป็นข้อความ) ผ่าน applyLineEdit
+ * 1) ถ้ามีเครื่องหมายที่วาดจากแอป (/QSMark BMC ... EMC) ในบริเวณที่คลิก จะลบเฉพาะเครื่องหมายนั้นเท่านั้น — ขอบช่องเดิมไม่ถูกแตะ 100%
+ * 2) ถ้าเป็นเครื่องหมายที่มีอยู่เดิมในไฟล์ PDF จะลบเฉพาะเส้น/รูปทรงที่ไม่ใช่กรอบช่องสี่เหลี่ยม (re หรือสี่เหลี่ยมแนวนอน/แนวตั้ง m/l)
+ * 3) ตัวอักษรที่อยู่ในกรอบ (เช่น "X" ที่พิมพ์เป็นข้อความ) ผ่าน applyLineEdit
  */
 export async function eraseInBox(
   bytes: ArrayBuffer | Uint8Array, pageIndex: number, rect: [number, number, number, number],
@@ -3566,17 +3583,98 @@ export async function eraseInBox(
   let ed = await loadEditDocument(cur.slice().buffer);
   const pg = ed.pages[pageIndex];
   const inside = (x: number, y: number) => x >= rect[0] - 0.01 && x <= rect[2] + 0.01 && y >= rect[1] - 0.01 && y <= rect[3] + 0.01;
+  const nearRect = (x: number, y: number) => x >= rect[0] - 2.5 && x <= rect[2] + 2.5 && y >= rect[1] - 2.5 && y <= rect[3] + 2.5;
   const PAINT = new Set(['S', 's', 'f', 'F', 'f*', 'B', 'B*', 'b', 'b*', 'n']);
   const PATH = new Set(['m', 'l', 'c', 'v', 'y', 'h', 're', 'W', 'W*']);
   const num = (t: CsToken | undefined) => (t && t.t === 'num' ? t.v : 0);
 
-  /** หา path ที่อยู่ในกรอบทั้งหมด ในชุดคำสั่งหนึ่งชุด → ContentEdit ที่ลบช่วงคำสั่งนั้น */
+  /** รอบแรก: หาและลบเฉพาะบล็อก /QSMark BMC ... EMC ที่จุดวาดอยู่ในหรือใกล้กรอบที่คลิก */
+  const scanQsMarks = (ops: CsOp[], startCtm: Mat): ContentEdit[] => {
+    const edits: ContentEdit[] = [];
+    let ctm: Mat = startCtm;
+    const stack: Mat[] = [];
+    let markStartIdx = -1;
+    let markDepth = 0;
+    let markPts: [number, number][] = [];
+    for (let i = 0; i < ops.length; i++) {
+      const o = ops[i];
+      const a = o.operands.map(num);
+      if (o.op === 'q') stack.push(ctm);
+      else if (o.op === 'Q') ctm = stack.pop() ?? ctm;
+      else if (o.op === 'cm') ctm = mul([a[0], a[1], a[2], a[3], a[4], a[5]], ctm);
+      else if (o.op === 'BMC' || o.op === 'BDC') {
+        if (markStartIdx >= 0) markDepth++;
+        else if (o.op === 'BMC' && o.operands[0]?.t === 'name' && o.operands[0].v === 'QSMark') {
+          markStartIdx = i;
+          markDepth = 1;
+          markPts = [];
+        }
+      } else if (o.op === 'EMC') {
+        if (markStartIdx >= 0) {
+          markDepth--;
+          if (markDepth === 0) {
+            if (markPts.length && markPts.some(([x, y]) => nearRect(x, y))) {
+              edits.push({ start: ops[markStartIdx].start, end: o.end, text: '' });
+            }
+            markStartIdx = -1;
+            markPts = [];
+          }
+        }
+      } else if (markStartIdx >= 0 && PATH.has(o.op)) {
+        const add = (x: number, y: number) => markPts.push(apply(ctm, x, y) as [number, number]);
+        if (o.op === 're') { add(a[0], a[1]); add(a[0] + a[2], a[1] + a[3]); }
+        else for (let k = 0; k + 1 < a.length; k += 2) add(a[k], a[k + 1]);
+      }
+    }
+    return edits;
+  };
+
+  let qsMarkCount = 0;
+  const pageMarkEdits = scanQsMarks(pg.ops, [1, 0, 0, 1, 0, 0]);
+  if (pageMarkEdits.length) { await writePageContent(ed, pageIndex, pageMarkEdits); qsMarkCount += pageMarkEdits.length; }
+  for (const form of pg.forms) {
+    if (form.uses > 1) continue;
+    const fe = scanQsMarks(form.ops, form.ctm);
+    if (fe.length) { writeFormContent(ed, form, fe); qsMarkCount += fe.length; }
+  }
+  if (qsMarkCount > 0) {
+    cur = await ed.doc.save({ useObjectStreams: false });
+    return { bytes: cur, shapes: qsMarkCount, chars: 0 };
+  }
+
+  /** ตรวจว่าเป็นกรอบสี่เหลี่ยม/พื้นช่องติ๊ก (re หรือเส้น m/l แนวนอน-แนวตั้งปิดเป็นกล่อง) — ห้ามลบเด็ดขาด */
+  const isBoxOrBorderPath = (pathOps: CsOp[], pts: [number, number][], segs: { x1: number; y1: number; x2: number; y2: number }[]): boolean => {
+    if (pathOps.some(p => p.op === 're')) return true;
+    if (pathOps.some(p => p.op === 'c' || p.op === 'v' || p.op === 'y')) return false;
+    if (!segs.length) return false;
+    const allAxisAligned = segs.every(s => Math.abs(s.x1 - s.x2) <= 0.6 || Math.abs(s.y1 - s.y2) <= 0.6);
+    if (!allAxisAligned) return false;
+    // ปิดเป็นสี่เหลี่ยม (เช่น 73 175 m 83 175 l 83 185 l 73 185 l 73 175 l f/S)
+    const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
+    const w = Math.max(...xs) - Math.min(...xs);
+    const h = Math.max(...ys) - Math.min(...ys);
+    if (w >= 4 && h >= 4) return true;
+    // เส้นเดี่ยวแนวนอนหรือแนวตั้งที่อยู่บนขอบกรอบช่อง
+    if (segs.length === 1) {
+      const s = segs[0];
+      const onVertEdge = Math.abs(s.x1 - s.x2) <= 0.6 && (Math.abs(s.x1 - rect[0]) <= 1.2 || Math.abs(s.x1 - rect[2]) <= 1.2);
+      const onHorizEdge = Math.abs(s.y1 - s.y2) <= 0.6 && (Math.abs(s.y1 - rect[1]) <= 1.2 || Math.abs(s.y1 - rect[3]) <= 1.2);
+      if (onVertEdge || onHorizEdge) return true;
+    }
+    return false;
+  };
+
+  /** รอบสอง (สำหรับเครื่องหมายเดิมที่มีอยู่ในไฟล์ PDF): หา path ที่อยู่ในกรอบทั้งหมดและไม่ใช่กรอบสี่เหลี่ยมของช่อง */
   const scan = (ops: CsOp[], startCtm: Mat): ContentEdit[] => {
     const edits: ContentEdit[] = [];
     let ctm: Mat = startCtm;
     const stack: Mat[] = [];
     let start = -1;
     let pts: [number, number][] = [];
+    let pathOps: CsOp[] = [];
+    let segs: { x1: number; y1: number; x2: number; y2: number }[] = [];
+    let curPt: [number, number] | null = null;
+    let firstPt: [number, number] | null = null;
     for (let i = 0; i < ops.length; i++) {
       const o = ops[i];
       const a = o.operands.map(num);
@@ -3584,15 +3682,28 @@ export async function eraseInBox(
       else if (o.op === 'Q') ctm = stack.pop() ?? ctm;
       else if (o.op === 'cm') ctm = mul([a[0], a[1], a[2], a[3], a[4], a[5]], ctm);
       else if (PATH.has(o.op)) {
-        if (start < 0) { start = i; pts = []; }
-        const add = (x: number, y: number) => pts.push(apply(ctm, x, y) as [number, number]);
+        if (start < 0) { start = i; pts = []; pathOps = []; segs = []; curPt = null; firstPt = null; }
+        pathOps.push(o);
+        const add = (x: number, y: number) => {
+          const p = apply(ctm, x, y) as [number, number];
+          pts.push(p);
+          return p;
+        };
         if (o.op === 're') { add(a[0], a[1]); add(a[0] + a[2], a[1] + a[3]); add(a[0] + a[2], a[1]); add(a[0], a[1] + a[3]); }
-        else for (let k = 0; k + 1 < a.length; k += 2) add(a[k], a[k + 1]);
+        else if (o.op === 'm') { curPt = add(a[0], a[1]); firstPt = curPt; }
+        else if (o.op === 'l') {
+          const p = add(a[0], a[1]);
+          if (curPt) segs.push({ x1: curPt[0], y1: curPt[1], x2: p[0], y2: p[1] });
+          curPt = p;
+        } else if (o.op === 'h') {
+          if (curPt && firstPt) segs.push({ x1: curPt[0], y1: curPt[1], x2: firstPt[0], y2: firstPt[1] });
+          curPt = firstPt;
+        } else for (let k = 0; k + 1 < a.length; k += 2) curPt = add(a[k], a[k + 1]);
       } else if (PAINT.has(o.op)) {
-        if (start >= 0 && pts.length && o.op !== 'n' && pts.every(([x, y]) => inside(x, y))) {
+        if (start >= 0 && pts.length && o.op !== 'n' && !isBoxOrBorderPath(pathOps, pts, segs) && pts.every(([x, y]) => inside(x, y))) {
           edits.push({ start: ops[start].start, end: o.end, text: '' });
         }
-        start = -1; pts = [];
+        start = -1; pts = []; pathOps = []; segs = []; curPt = null; firstPt = null;
       }
     }
     return edits;
