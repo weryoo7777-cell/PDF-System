@@ -256,6 +256,8 @@ export interface PdfFontInfo {
   usedCodes: Set<number>;
   /** ฟอนต์ตัวหนา */
   bold: boolean;
+  /** มีการซ่อมตาราง ToUnicode เพิ่มเติมหลังโหลด (บันทึกกลับลงไฟล์ตอนเซฟด้วย) */
+  toUniRepaired?: boolean;
 }
 
 /** ชื่อฟอนต์ → ฟอนต์มาตรฐาน 14 ตัวของ PDF (รวมชื่อแทนที่พบบ่อย เช่น Arial = Helvetica) — null ถ้าไม่ใช่ */
@@ -340,6 +342,13 @@ const THAI_AGL_NAMES: Record<string, string> = {
 function normalizeThaiPua(s: string): string {
   if (![...s].some(c => THAI_PUA_MAP[c.codePointAt(0)!])) return s;
   return [...s].map(c => THAI_PUA_MAP[c.codePointAt(0)!] ?? c).join('');
+}
+
+/** post v1 (ตาราง Mac 258 ตัวตามลำดับ GID) และ v3 (ไม่มีชื่อ) ห้ามใช้เดาชื่อ glyph ของฟอนต์ subset */
+function hasReliableGlyphNames(program: any): boolean {
+  const v = program?.post?.version;
+  if (v === 1 || v === 0x00010000 || v === 3 || v === 0x00030000) return false;
+  return true;
 }
 
 /** ชื่อ glyph → Unicode (เช่น uni0E48.small → ่, phophungthai → ผ) ใช้เมื่อไม่มี ToUnicode ของ glyph นั้น */
@@ -530,8 +539,8 @@ async function loadFontInfo(doc: PDFDocument, ref: PDFRef | null, dict: PDFDict)
   }
   // ค่า ToUnicode ที่ไม่มีความหมาย (Chrome/Skia เขียน U+0000 ให้ glyph รูปสำรอง) ถือว่า "ไม่ทราบ"
   for (const [code, u] of info.toUni) if (!u || u === '\u0000' || u === '�') info.toUni.delete(code);
-  // เติม Unicode จากชื่อ glyph สำหรับรหัสที่ ToUnicode ไม่มี (เช่น วรรณยุกต์รูปสำรองของ Sarabun)
-  if (info.program && isCID) {
+  // เติม Unicode จากชื่อ glyph สำหรับรหัสที่ ToUnicode ไม่มี (เฉพาะฟอนต์ที่มีชื่อ glyph จริง ไม่ใช่ post v1 ของ Mac)
+  if (info.program && isCID && hasReliableGlyphNames(info.program)) {
     const n = info.program.numGlyphs || 0;
     for (let gid = 1; gid < n; gid++) {
       const code = info.gidToCode(gid);
@@ -634,7 +643,7 @@ function recoverUnknownGlyphs(font: PdfFontInfo) {
         if (s) {
           u = knownMarks.get(s) ?? knownExact.get(`${s}|${Math.round(g.advanceWidth || 0)}`);
         }
-        if (!u) u = unicodeFromGlyphName(g?.name) ?? undefined;
+        if (!u && hasReliableGlyphNames(font.program)) u = unicodeFromGlyphName(g?.name) ?? undefined;
       } catch { /* ignore */ }
     }
     if (!u && gid !== null) u = cmapRev.get(gid);
@@ -683,6 +692,408 @@ function alternatesFromLayout(full: any): Map<number, string> {
     } catch { /* ignore */ }
   }
   return out;
+}
+
+// ============================================================================
+// 2.5) กู้ตัวอักษรไทยจากภาพเส้นขอบ glyph จริงเทียบกับฟอนต์ในเบราว์เซอร์ (Canvas)
+//      แก้ปัญหาฟอนต์ AngsanaNew / AngsanaNew-Bold ฯลฯ ที่ PDF ตัด ToUnicode และ cmap ทิ้ง
+//      หรือเขียน ToUnicode ผิด (เช่น "จ" → "V", "ก/ง/น/ผ" → U+FFFD) โดยทำงานอัตโนมัติทันทีที่เปิดไฟล์
+// ============================================================================
+
+interface GlyphBitmap {
+  w: number;
+  h: number;
+  alpha: Uint8Array;
+  norm: number;
+  inkW: number;
+  inkH: number;
+  inkMinY: number;
+  inkMaxY: number;
+}
+
+interface CanvasFontRefSet {
+  baseRefs: { ch: string; bmp: GlyphBitmap; isThai: boolean }[];
+  upperMarkRefs: { ch: string; bmp: GlyphBitmap }[];
+  lowerMarkRefs: { ch: string; bmp: GlyphBitmap }[];
+  refByChar: Map<string, GlyphBitmap>;
+  canvasFontSize: number;
+  baseY: number;
+  size: number;
+  /** ความสูง ink (px) ของตัวอ้างอิงแต่ละตัวบน canvas ใช้เทียบสเกลกับ PDF font */
+  measureCharHeight: (ch: string) => number | null;
+}
+
+const canvasRefCache = new Map<string, CanvasFontRefSet>();
+
+const THAI_BASE_CHARS = [
+  ...'กขฃคฅฆงจฉชซฌญฎฏฐฑฒณดตถทธนบปผฝพฟภมยรฤลฦวศษสหฬอฮ',
+  ...'ฯะาำ฿เแโใไๅๆ๐๑๒๓๔๕๖๗๘๙',
+];
+const THAI_UPPER_MARKS = [...'ัิีึื็่้๊๋์ํ'];
+const THAI_LOWER_MARKS = [...'ฺุู'];
+const ASCII_BASE_CHARS = [
+  ...'0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz',
+  ...'.,-/:()[]%+&@#*=?!\'\"',
+];
+
+function extractBitmap(
+  ctx: CanvasRenderingContext2D,
+  size: number,
+  centerHoriz: boolean,
+  centerVert: boolean
+): GlyphBitmap | null {
+  const img = ctx.getImageData(0, 0, size, size).data;
+  let minX = size, minY = size, maxX = -1, maxY = -1;
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const a = img[(y * size + x) * 4 + 3];
+      if (a > 24) {
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+    }
+  }
+  if (maxX < minX || maxY < minY) return null;
+  const inkW = maxX - minX + 1;
+  const inkH = maxY - minY + 1;
+  const shiftX = centerHoriz ? Math.round(size / 2 - (minX + maxX) / 2) : 0;
+  const shiftY = centerVert ? Math.round(size / 2 - (minY + maxY) / 2) : 0;
+  const alpha = new Uint8Array(size * size);
+  let sumSq = 0;
+  for (let y = minY; y <= maxY; y++) {
+    const ny = y + shiftY;
+    if (ny < 0 || ny >= size) continue;
+    for (let x = minX; x <= maxX; x++) {
+      const nx = x + shiftX;
+      if (nx < 0 || nx >= size) continue;
+      const a = img[(y * size + x) * 4 + 3];
+      alpha[ny * size + nx] = a;
+      sumSq += a * a;
+    }
+  }
+  const norm = Math.sqrt(sumSq);
+  if (norm < 1e-3) return null;
+  return { w: size, h: size, alpha, norm, inkW, inkH, inkMinY: minY, inkMaxY: maxY };
+}
+
+function buildCanvasFontStack(font: PdfFontInfo): { fontStr: string; cacheKey: string } {
+  let rawFam = '';
+  try { const v = font.program?.familyName; if (typeof v === 'string') rawFam = v; } catch { /* ignore */ }
+  const cleanDisp = font.displayName
+    .replace(/[-,]?(BoldItalic|BoldOblique|Bold|Italic|Oblique|Regular|Medium|SemiBold|Light|MT|PSMT|BD|IT)+$/gi, '')
+    .trim();
+  const spacedDisp = cleanDisp.replace(/([a-z])([A-Z])/g, '$1 $2');
+  const names: string[] = [];
+  const add = (n: string) => { const t = n.trim(); if (t && !names.includes(t)) names.push(t); };
+  if (rawFam) add(rawFam);
+  if (spacedDisp) add(spacedDisp);
+  if (cleanDisp) add(cleanDisp);
+  // ชื่อตระกูลทดแทนของฟอนต์ไทยยอดนิยมบน Windows (AngsanaNew ↔ Angsana New ↔ AngsanaUPC)
+  const low = `${rawFam} ${cleanDisp}`.toLowerCase();
+  if (/angsana/.test(low)) { add('Angsana New'); add('AngsanaUPC'); }
+  if (/cordia/.test(low)) { add('Cordia New'); add('CordiaUPC'); }
+  if (/browallia/.test(low)) { add('Browallia New'); add('BrowalliaUPC'); }
+  if (/sarabun/.test(low)) { add('TH SarabunPSK'); add('TH Sarabun New'); add('Sarabun'); }
+  if (/tahoma/.test(low)) add('Tahoma');
+  if (/leelawadee/.test(low)) { add('Leelawadee UI'); add('Leelawadee'); }
+  add('Sarabun');
+  add('Tahoma');
+  const italic = /italic|oblique|,it\b/i.test(font.displayName);
+  const weight = font.bold ? '700' : '400';
+  const style = italic ? 'italic' : 'normal';
+  const families = names.map(n => `"${n.replace(/"/g, '')}"`).join(', ') + ', sans-serif';
+  return { fontStr: `${style} ${weight} {SIZE}px ${families}`, cacheKey: `${style}|${weight}|${families}` };
+}
+
+function getCanvasFontRefSet(font: PdfFontInfo): CanvasFontRefSet | null {
+  if (typeof document === 'undefined') return null;
+  const { fontStr, cacheKey } = buildCanvasFontStack(font);
+  const cached = canvasRefCache.get(cacheKey);
+  if (cached) return cached;
+
+  const size = 56;
+  const baseY = 39;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return null;
+
+  const drawChar = (ch: string, px: number, centerVert: boolean): GlyphBitmap | null => {
+    ctx.clearRect(0, 0, size, size);
+    ctx.fillStyle = '#000';
+    ctx.font = fontStr.replace('{SIZE}', String(px));
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'alphabetic';
+    ctx.fillText(ch, size / 2, baseY);
+    return extractBitmap(ctx, size, true, centerVert);
+  };
+
+  // ปรับขนาด font บน canvas ให้พยัญชนะไทย ("บ") สูง ~24px เสมอ (แก้ปัญหา AngsanaNew ตัวเล็กกว่า Sarabun มาก)
+  const probe = drawChar('บ', 64, false) || drawChar('ก', 64, false);
+  const targetH = 24;
+  const canvasFontSize = probe && probe.inkH > 4
+    ? Math.max(20, Math.min(120, Math.round(64 * (targetH / probe.inkH))))
+    : 48;
+
+  const refByChar = new Map<string, GlyphBitmap>();
+  const baseRefs: { ch: string; bmp: GlyphBitmap; isThai: boolean }[] = [];
+  for (const ch of THAI_BASE_CHARS) {
+    const bmp = drawChar(ch, canvasFontSize, false);
+    if (bmp) { baseRefs.push({ ch, bmp, isThai: true }); refByChar.set(ch, bmp); }
+  }
+  for (const ch of ASCII_BASE_CHARS) {
+    const bmp = drawChar(ch, canvasFontSize, false);
+    if (bmp) { baseRefs.push({ ch, bmp, isThai: false }); refByChar.set(ch, bmp); }
+  }
+
+  // วาดสระบน/ล่างและวรรณยุกต์โดยวาดบน "อ" แล้วลบพิกเซลของ "อ" ออก เพื่อไม่ให้ DirectWrite/HarfBuzz วาดวงกลมประ (◌)
+  const drawMarkClean = (mark: string): GlyphBitmap | null => {
+    ctx.clearRect(0, 0, size, size);
+    ctx.fillStyle = '#000';
+    ctx.font = fontStr.replace('{SIZE}', String(canvasFontSize));
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'alphabetic';
+    ctx.fillText('อ', size / 2, baseY);
+    const baseData = new Uint8Array(ctx.getImageData(0, 0, size, size).data);
+
+    ctx.clearRect(0, 0, size, size);
+    ctx.fillText('อ' + mark, size / 2, baseY);
+    const combImg = ctx.getImageData(0, 0, size, size);
+    const d = combImg.data;
+    for (let i = 0; i < d.length; i += 4) {
+      const diff = d[i + 3] - baseData[i + 3];
+      d[i + 3] = diff > 24 ? diff : 0;
+    }
+    ctx.putImageData(combImg, 0, 0);
+    return extractBitmap(ctx, size, true, true);
+  };
+
+  const upperMarkRefs: { ch: string; bmp: GlyphBitmap }[] = [];
+  for (const ch of THAI_UPPER_MARKS) {
+    const bmp = drawMarkClean(ch);
+    if (bmp) { upperMarkRefs.push({ ch, bmp }); refByChar.set(ch, bmp); }
+  }
+  const lowerMarkRefs: { ch: string; bmp: GlyphBitmap }[] = [];
+  for (const ch of THAI_LOWER_MARKS) {
+    const bmp = drawMarkClean(ch);
+    if (bmp) { lowerMarkRefs.push({ ch, bmp }); refByChar.set(ch, bmp); }
+  }
+
+  const refSet: CanvasFontRefSet = {
+    baseRefs,
+    upperMarkRefs,
+    lowerMarkRefs,
+    refByChar,
+    canvasFontSize,
+    baseY,
+    size,
+    measureCharHeight: (ch: string) => refByChar.get(ch)?.inkH ?? null,
+  };
+  canvasRefCache.set(cacheKey, refSet);
+  return refSet;
+}
+
+function glyphPathBounds(g: any): { minX: number; minY: number; maxX: number; maxY: number } | null {
+  const cmds = g?.path?.commands || [];
+  if (!cmds.length) return null;
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (const c of cmds) {
+    const a: number[] = c.args || [];
+    for (let i = 0; i + 1 < a.length; i += 2) {
+      if (a[i] < minX) minX = a[i];
+      if (a[i] > maxX) maxX = a[i];
+      if (a[i + 1] < minY) minY = a[i + 1];
+      if (a[i + 1] > maxY) maxY = a[i + 1];
+    }
+  }
+  if (!Number.isFinite(minX)) return null;
+  return { minX, minY, maxX, maxY };
+}
+
+function renderPdfGlyphBitmap(
+  ctx: CanvasRenderingContext2D,
+  g: any,
+  pdfScale: number,
+  size: number,
+  baseY: number,
+  centerVert: boolean
+): GlyphBitmap | null {
+  const cmds = g?.path?.commands || [];
+  const bounds = glyphPathBounds(g);
+  if (!cmds.length || !bounds) return null;
+  const cx = size / 2 - ((bounds.minX + bounds.maxX) / 2) * pdfScale;
+  ctx.clearRect(0, 0, size, size);
+  ctx.fillStyle = '#000';
+  ctx.beginPath();
+  for (const c of cmds) {
+    const a: number[] = c.args || [];
+    if (c.command === 'moveTo') ctx.moveTo(cx + a[0] * pdfScale, baseY - a[1] * pdfScale);
+    else if (c.command === 'lineTo') ctx.lineTo(cx + a[0] * pdfScale, baseY - a[1] * pdfScale);
+    else if (c.command === 'quadraticCurveTo') {
+      ctx.quadraticCurveTo(cx + a[0] * pdfScale, baseY - a[1] * pdfScale, cx + a[2] * pdfScale, baseY - a[3] * pdfScale);
+    } else if (c.command === 'bezierCurveTo') {
+      ctx.bezierCurveTo(
+        cx + a[0] * pdfScale, baseY - a[1] * pdfScale,
+        cx + a[2] * pdfScale, baseY - a[3] * pdfScale,
+        cx + a[4] * pdfScale, baseY - a[5] * pdfScale
+      );
+    } else if (c.command === 'closePath') ctx.closePath();
+  }
+  ctx.fill('nonzero');
+  return extractBitmap(ctx, size, true, centerVert);
+}
+
+/** เทียบความเหมือนของภาพ glyph 2 ภาพด้วย Cosine Similarity + หาจุดเลื่อนย่อย (±2px, ±1px) */
+function compareGlyphBitmaps(a: GlyphBitmap, b: GlyphBitmap): number {
+  const wRatio = Math.min(a.inkW, b.inkW) / Math.max(a.inkW, b.inkW, 1);
+  const hRatio = Math.min(a.inkH, b.inkH) / Math.max(a.inkH, b.inkH, 1);
+  if (wRatio < 0.55 || hRatio < 0.55) return 0;
+  const size = a.w;
+  const aa = a.alpha;
+  const ba = b.alpha;
+  const denom = a.norm * b.norm;
+  if (denom < 1e-3) return 0;
+  let best = 0;
+  for (let dy = -1; dy <= 1; dy++) {
+    for (let dx = -2; dx <= 2; dx++) {
+      let dot = 0;
+      const yStart = Math.max(0, -dy);
+      const yEnd = Math.min(size, size - dy);
+      const xStart = Math.max(0, -dx);
+      const xEnd = Math.min(size, size - dx);
+      for (let y = yStart; y < yEnd; y++) {
+        const rowA = y * size;
+        const rowB = (y + dy) * size + dx;
+        for (let x = xStart; x < xEnd; x++) {
+          const va = aa[rowA + x];
+          if (va) dot += va * ba[rowB + x];
+        }
+      }
+      const score = dot / denom;
+      if (score > best) best = score;
+    }
+  }
+  return best;
+}
+
+/**
+ * กู้ตัวอักษรที่ขาด ToUnicode (U+FFFD) และตรวจแก้ตัวอักษรที่ ToUnicode ชี้ไปที่ ASCII ผิด (เช่น "จ" → "V")
+ * โดยเทียบเส้นขอบ glyph จริงใน PDF กับฟอนต์ชื่อเดียวกันบนเบราว์เซอร์ (ทำงานอัตโนมัติใน <30ms ไม่ต้องขอสิทธิ์เพิ่ม)
+ */
+function recoverGlyphsByCanvas(font: PdfFontInfo) {
+  if (typeof document === 'undefined' || !font.program || !font.usedCodes.size) return;
+  const unknownCodes = [...font.usedCodes].filter(c => !font.toUni.has(c) || font.toUni.get(c) === '\uFFFD');
+  const hasThai = [...font.toUni.values()].some(u => /[ก-๛]/.test(u));
+  const isThaiFont = hasThai || /angsana|cordia|browallia|dillenia|freesia|iris|jasmine|kodchiang|lily|sarabun|tahoma|leelawadee|thai|kanit|prompt/i.test(font.displayName);
+  if (!unknownCodes.length && !isThaiFont) return;
+
+  const suspiciousAscii = isThaiFont
+    ? [...font.usedCodes].filter(c => {
+        const u = font.toUni.get(c);
+        return !!u && /^[\x21-\x7E]$/.test(u);
+      })
+    : [];
+  if (!unknownCodes.length && !suspiciousAscii.length) return;
+
+  const refs = getCanvasFontRefSet(font);
+  if (!refs) return;
+
+  const upm = font.program.unitsPerEm || 1000;
+  // คาลิเบรตสเกลจริงจากตัวอักษรที่รู้ความหมายแล้วในฟอนต์นี้ (ทำให้ขนาดตรงเป๊ะทั้ง AngsanaNew, Sarabun, Tahoma)
+  const ratios: number[] = [];
+  for (const [code, u] of font.toUni) {
+    if (!font.usedCodes.has(code) || u.length !== 1 || !/[บรดสมวอตพนกA-Z0-9]/.test(u)) continue;
+    const chH = refs.measureCharHeight(u);
+    if (!chH || chH < 8) continue;
+    const gid = font.isCID ? font.codeToGid(code) : code;
+    if (gid === null) continue;
+    try {
+      const b = glyphPathBounds(font.program.getGlyph(gid));
+      if (b && b.maxY - b.minY > upm * 0.1) {
+        ratios.push(chH / (b.maxY - b.minY));
+        if (ratios.length >= 9) break;
+      }
+    } catch { /* ignore */ }
+  }
+  ratios.sort((a, b) => a - b);
+  const pdfScale = ratios.length ? ratios[Math.floor(ratios.length / 2)] : refs.canvasFontSize / upm;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = refs.size;
+  canvas.height = refs.size;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return;
+
+  const classifyGlyph = (g: any, preferThaiOnly: boolean): { ch: string; score: number } | null => {
+    const b = glyphPathBounds(g);
+    if (!b) return null;
+    const aw = g.advanceWidth || 0;
+    const isZeroWidth = aw <= upm * 0.06;
+    const isUpperPos = b.minY > upm * 0.22;
+    const isLowerPos = b.maxY < upm * 0.12 && b.minY < -upm * 0.04;
+
+    if (isZeroWidth && (isUpperPos || isLowerPos)) {
+      const bmp = renderPdfGlyphBitmap(ctx, g, pdfScale, refs.size, refs.baseY, true);
+      if (!bmp) return null;
+      const pool = isLowerPos ? refs.lowerMarkRefs : refs.upperMarkRefs;
+      let bestCh = '';
+      let bestScore = 0;
+      for (const r of pool) {
+        const sc = compareGlyphBitmaps(bmp, r.bmp);
+        if (sc > bestScore) { bestScore = sc; bestCh = r.ch; }
+      }
+      return bestCh ? { ch: bestCh, score: bestScore } : null;
+    }
+
+    const bmp = renderPdfGlyphBitmap(ctx, g, pdfScale, refs.size, refs.baseY, false);
+    if (!bmp) return null;
+    let bestCh = '';
+    let bestScore = 0;
+    for (const r of refs.baseRefs) {
+      if (preferThaiOnly && !r.isThai) continue;
+      const sc = compareGlyphBitmaps(bmp, r.bmp);
+      if (sc > bestScore) { bestScore = sc; bestCh = r.ch; }
+    }
+    return bestCh ? { ch: bestCh, score: bestScore } : null;
+  };
+
+  // 1) ถอดรหัสตัวที่ยังเป็น U+FFFD
+  for (const code of unknownCodes) {
+    const gid = font.isCID ? font.codeToGid(code) : code;
+    if (gid === null) continue;
+    try {
+      const g = font.program.getGlyph(gid);
+      const hit = classifyGlyph(g, false);
+      if (hit && hit.score >= 0.72) {
+        font.toUni.set(code, hit.ch);
+        font.toUniRepaired = true;
+      }
+    } catch { /* ignore */ }
+  }
+
+  // 2) ตรวจแก้ตัวที่ ToUnicode บอกว่าเป็น ASCII (เช่น "V") แต่เส้นขอบจริงเป็นอักษรไทยชัดเจน (เช่น "จ")
+  for (const code of suspiciousAscii) {
+    const claimed = font.toUni.get(code)!;
+    const gid = font.isCID ? font.codeToGid(code) : code;
+    if (gid === null) continue;
+    try {
+      const g = font.program.getGlyph(gid);
+      const claimedRef = refs.refByChar.get(claimed);
+      if (!claimedRef) continue;
+      const bmp = renderPdfGlyphBitmap(ctx, g, pdfScale, refs.size, refs.baseY, false);
+      if (!bmp) continue;
+      const selfScore = compareGlyphBitmaps(bmp, claimedRef);
+      if (selfScore >= 0.45) continue;
+      const thaiHit = classifyGlyph(g, true);
+      if (thaiHit && thaiHit.score >= 0.78 && thaiHit.score > selfScore + 0.30) {
+        font.toUni.set(code, thaiHit.ch);
+        font.toUniRepaired = true;
+      }
+    } catch { /* ignore */ }
+  }
 }
 
 // ============================================================================
@@ -792,6 +1203,7 @@ function readStrCodes(bytes: number[], bpc: 1 | 2): number[] {
   else for (const b of bytes) out.push(b);
   return out;
 }
+
 
 function interpretPage(
   ops: CsOp[], fonts: Map<string, PdfFontInfo>, pageIndex: number,
@@ -944,6 +1356,7 @@ function withVirtualSpaces(gs: GlyphRef[]): GlyphRef[] {
   }
   return out;
 }
+
 
 function groupLines(glyphs: GlyphRef[], pageIndex: number, unit = -1): TextLine[] {
   const lines: TextLine[] = [];
@@ -1305,12 +1718,14 @@ export async function loadEditDocument(bytes: ArrayBuffer): Promise<EditDocument
             if (!sig) continue;
             const aw = Math.round((g.advanceWidth || 0) * sE);
             const hit = knownBySig.get(`${sig}|${aw}`) ?? (aw === 0 ? knownMarks.get(sig) : undefined);
-            if (hit) f.toUni.set(code, hit);
+            if (hit) { f.toUni.set(code, hit); f.toUniRepaired = true; }
           } catch { /* ignore */ }
         }
       }
     }
   }
+  // รอบสี่ (กู้อัตโนมัติจากภาพเส้นขอบ glyph บน Canvas — แก้ AngsanaNew / AngsanaNew-Bold ที่ ToUnicode ขาดหรือเพี้ยน เช่น "จ" → "V")
+  for (const f of fonts.values()) recoverGlyphsByCanvas(f);
   let unknownCount = 0;
   pages.forEach((pg, i) => {
     const lines: TextLine[] = [];
@@ -1386,6 +1801,7 @@ function candidatesFor(font: PdfFontInfo, ch: string): number[] {
   }
   return out;
 }
+
 
 /** glyph ใช้ได้จริงไหม: เคยถูกใช้ในเอกสาร หรือมีเส้นขอบอยู่ใน font program */
 function glyphUsable(font: PdfFontInfo, code: number): boolean {
@@ -2036,6 +2452,18 @@ async function finishLineEdit(ed: EditDocument, line: TextLine, plan: LineEditPl
   if (!plan.ok || !plan.edits) return { ok: false, plan };
   if (line.unit >= 0) writeFormContent(ed, ed.pages[line.pageIndex].forms[line.unit], plan.edits);
   else await writePageContent(ed, line.pageIndex, plan.edits);
+  // ถ้าฟอนต์ในบรรทัดนี้ถูกซ่อม ToUnicode อัตโนมัติไว้ ให้เขียนตาราง ToUnicode ที่ถูกต้องลงไฟล์ที่บันทึกด้วย
+  const ctx = ed.doc.context;
+  for (const f of ed.fonts.values()) {
+    if (!f.toUniRepaired) continue;
+    const entries = [...f.toUni.entries()].filter(([, u]) => u && u !== '\uFFFD').sort((a, b) => a[0] - b[0]);
+    if (!entries.length) continue;
+    const cmap = buildToUnicodeCMapStream(entries, f.bytesPerCode);
+    const tuStream = ctx.flateStream(cmap);
+    const tuRef = f.dict.get(PDFName.of('ToUnicode'));
+    if (tuRef instanceof PDFRef) ctx.assign(tuRef, tuStream);
+    else f.dict.set(PDFName.of('ToUnicode'), ctx.register(tuStream));
+  }
   const out = await ed.doc.save({ useObjectStreams: false });
   return { ok: true, bytes: out, plan, addedFont };
 }
@@ -2053,14 +2481,20 @@ function isSameFontAs(font: PdfFontInfo, full: any): boolean {
   if (!font.program || !font.usedCodes.size) return false;
   const sE = 1000 / (font.program.unitsPerEm || 1000);
   const sF = 1000 / (full.unitsPerEm || 1000);
-  const bySig = new Map<string, number[]>();
+  const byAbs = new Map<string, number[]>();
+  const byRel = new Map<string, number[]>();
   for (let gid = 0; gid < full.numGlyphs; gid++) {
     try {
-      const s = glyphSig(full.getGlyph(gid), sF);
-      bySig.set(s, [...(bySig.get(s) || []), Math.round(full.getGlyph(gid).advanceWidth * sF)]);
+      const g = full.getGlyph(gid);
+      const aw = Math.round((g.advanceWidth || 0) * sF);
+      const s = glyphSig(g, sF);
+      const r = relOutlineSig(g, sF);
+      if (s) byAbs.set(s, [...(byAbs.get(s) || []), aw]);
+      if (r) byRel.set(r, [...(byRel.get(r) || []), aw]);
     } catch { /* ignore */ }
   }
   let checked = 0;
+  let matched = 0;
   for (const code of font.usedCodes) {
     const glyphs: any[] = [];
     try {
@@ -2072,14 +2506,16 @@ function isSameFontAs(font: PdfFontInfo, full: any): boolean {
     } catch { /* ignore */ }
     const w = font.widthOf(code);
     const found = glyphs.some(g => {
-      const fws = bySig.get(glyphSig(g, sE)) || [];
       const gw = Math.round((g?.advanceWidth || 0) * sE);
-      return fws.some(fw => Math.abs(fw - w) <= 2 || Math.abs(fw - gw) <= 2);
+      const absList = byAbs.get(glyphSig(g, sE)) || [];
+      if (absList.some(fw => Math.abs(fw - w) <= 3 || Math.abs(fw - gw) <= 3)) return true;
+      const relList = byRel.get(relOutlineSig(g, sE)) || [];
+      return relList.some(fw => Math.abs(fw - w) <= 3 || Math.abs(fw - gw) <= 3);
     });
-    if (!found) return false;
+    if (found) matched++;
     checked++;
   }
-  return checked > 0;
+  return checked > 0 && matched / checked >= 0.85;
 }
 
 /**
@@ -2408,7 +2844,9 @@ export async function repairToUnicodeWithFullFonts(
 
     let fontRecovered = 0;
     for (const code of font.usedCodes) {
-      if (merged.has(code)) continue;
+      const existing = merged.get(code);
+      const checkCorruptAscii = !!existing && /^[\x21-\x7E]$/.test(existing);
+      if (existing && !checkCorruptAscii) continue;
       const gid = font.isCID ? font.codeToGid(code) : code;
       if (gid === null) continue;
       try {
@@ -2418,20 +2856,20 @@ export async function repairToUnicodeWithFullFonts(
         const abs = glyphSig(g, sE);
         const rel = relOutlineSig(g, sE);
         let hit: string | undefined;
-        // 1) ตรงเส้นขอบพิกัดจริง + ความกว้าง (±2)
+        // 1) ตรงเส้นขอบพิกัดจริง + ความกว้าง (±3)
         const absList = abs ? chosen.byAbs.get(abs) : undefined;
         if (absList?.length) {
-          hit = (absList.find(x => Math.abs(x.aw - wPdf) <= 2 || Math.abs(x.aw - wEmb) <= 2) ?? absList[0]).uni;
+          hit = (absList.find(x => Math.abs(x.aw - wPdf) <= 3 || Math.abs(x.aw - wEmb) <= 3) ?? absList[0]).uni;
         }
-        // 2) ตรงเส้นขอบสัมพัทธ์ (กรณีเลื่อนตำแหน่ง) + ความกว้าง (±2)
+        // 2) ตรงเส้นขอบสัมพัทธ์ (กรณีเลื่อนตำแหน่ง) + ความกว้าง (±3)
         if (!hit && rel) {
           const relList = chosen.byRel.get(rel);
           if (relList?.length) {
-            hit = (relList.find(x => Math.abs(x.aw - wPdf) <= 2 || Math.abs(x.aw - wEmb) <= 2)
+            hit = (relList.find(x => Math.abs(x.aw - wPdf) <= 3 || Math.abs(x.aw - wEmb) <= 3)
               ?? (wEmb === 0 ? relList.find(x => x.isMark) : undefined))?.uni;
           }
         }
-        if (hit) {
+        if (hit && (!checkCorruptAscii || (/[ก-๛]/.test(hit) && hit !== existing))) {
           merged.set(code, hit);
           fontRecovered++;
         }
@@ -2668,6 +3106,7 @@ export async function listFormFields(bytes: ArrayBuffer | Uint8Array): Promise<F
   return out;
 }
 
+
 /**
  * ใส่ค่าในช่องฟอร์ม แล้วสร้างภาพของช่อง (appearance) ใหม่ด้วยฟอนต์ไทย เพื่อให้ทุกโปรแกรมแสดงและพิมพ์ได้เหมือนกัน
  * ช่องอื่นไม่ถูกแตะ — ฟอร์มยังกรอกต่อได้ (ไม่ flatten)
@@ -2794,6 +3233,7 @@ function collectVerticalRules(ops: CsOp[]): { x: number; y1: number; y2: number 
   }
   return out;
 }
+
 
 /** ชุดกล่องกรอกตัวเลข (เช่น เลขประจำตัวผู้เสียภาษี) ทั้งที่กรอกแล้วและยังว่าง */
 export interface BoxGroup {

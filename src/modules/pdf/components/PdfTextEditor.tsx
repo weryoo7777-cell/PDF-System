@@ -284,19 +284,43 @@ export default function PdfTextEditor({ file, onClose, onBackToHub, onDownload }
     for (const tf of targetFonts) {
       const want = norm(tf.displayName);
       if (!want) continue;
+      const wantBase = want.replace(/(bolditalic|boldoblique|bold|italic|oblique|bd|it)+$/i, '');
+      const wantItalic = /italic|oblique|,it\b/i.test(tf.displayName);
+      const aliases = new Set<string>([want, wantBase]);
+      if (/angsana/.test(wantBase)) { aliases.add('angsananew'); aliases.add('angsanaupc'); }
+      if (/cordia/.test(wantBase)) { aliases.add('cordianew'); aliases.add('cordiaupc'); }
+      if (/browallia/.test(wantBase)) { aliases.add('browallianew'); aliases.add('browalliaupc'); }
       const matches = all.filter(lf => {
         const ps = norm(lf.postscriptName);
         const fn = norm(lf.fullName);
         const fam = norm(lf.family);
-        return ps === want || fn === want || fam === want
-          || (fam.length >= 4 && (want.startsWith(fam) || fam.startsWith(want)))
-          || (fn.length >= 4 && (want.includes(fn) || fn.includes(want)));
+        if (ps === want || fn === want || fam === want) return true;
+        for (const al of aliases) {
+          if (al.length >= 4 && (fam === al || ps.startsWith(al) || fn.startsWith(al) || al.startsWith(fam))) return true;
+        }
+        return false;
       });
-      for (const m of matches.slice(0, 4)) {
+      // เรียงตัวที่ชื่อและสไตล์ (หนา/เอียง) ตรงเป๊ะขึ้นก่อน
+      matches.sort((a, b) => {
+        const scoreOf = (lf: any) => {
+          const ps = norm(lf.postscriptName);
+          const fn = norm(lf.fullName);
+          const st = String(lf.style || lf.fullName || '').toLowerCase();
+          const isB = /bold|black|heavy|semibold/.test(st);
+          const isI = /italic|oblique/.test(st);
+          let s = 0;
+          if (ps === want || fn === want) s += 10;
+          if (isB === tf.bold) s += 4;
+          if (isI === wantItalic) s += 2;
+          return s;
+        };
+        return scoreOf(b) - scoreOf(a);
+      });
+      for (const m of matches.slice(0, 6)) {
         const id = m.postscriptName || m.fullName;
         if (id && !seen.has(id)) { seen.add(id); picked.push(m); }
       }
-      if (picked.length >= 12) break;
+      if (picked.length >= 16) break;
     }
     const out: { name: string; bytes: Uint8Array }[] = [];
     for (const m of picked) {
