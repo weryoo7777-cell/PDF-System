@@ -15,6 +15,16 @@ import {
   PDFHexString, PDFString, decodePDFRawStream, StandardFontEmbedder, StandardFonts,
 } from 'pdf-lib';
 
+/** แปลง byte ดิบเป็น binary string แบบ 1:1 (0x00–0xFF ตรงทุกค่า ห้ามใช้ TextDecoder('latin1') เพราะเบราว์เซอร์แปลงเป็น windows-1252 ทำให้ byte 0x80–0x9F เพี้ยน) */
+function bytesToBinaryString(bytes: Uint8Array): string {
+  const CHUNK = 0x8000;
+  let out = '';
+  for (let i = 0; i < bytes.length; i += CHUNK) {
+    out += String.fromCharCode(...bytes.subarray(i, i + CHUNK));
+  }
+  return out;
+}
+
 // ============================================================================
 // 1) Content stream tokenizer / parser
 // ============================================================================
@@ -410,7 +420,7 @@ async function loadFontInfo(doc: PDFDocument, ref: PDFRef | null, dict: PDFDict)
   // ToUnicode
   const tu = dict.lookup(PDFName.of('ToUnicode'));
   if (tu instanceof PDFRawStream) {
-    try { info.toUni = parseToUnicodeCMap(new TextDecoder('latin1').decode(decodePDFRawStream(tu).decode())); } catch { /* ignore */ }
+    try { info.toUni = parseToUnicodeCMap(bytesToBinaryString(decodePDFRawStream(tu).decode())); } catch { /* ignore */ }
   }
 
   let descriptor: PDFDict | undefined;
@@ -986,17 +996,16 @@ function compareGlyphBitmaps(a: GlyphBitmap, b: GlyphBitmap): number {
 function recoverGlyphsByCanvas(font: PdfFontInfo) {
   if (typeof document === 'undefined' || !font.program || !font.usedCodes.size) return;
   const unknownCodes = [...font.usedCodes].filter(c => !font.toUni.has(c) || font.toUni.get(c) === '\uFFFD');
+  // ทำงานเฉพาะฟอนต์ที่ยังมีรหัสไม่ทราบความหมายจริง ๆ (ฟอนต์ที่ ToUnicode ครบแล้วไม่ต้องเสียเวลาและไม่เสี่ยงแก้ผิด)
+  if (!unknownCodes.length) return;
   const hasThai = [...font.toUni.values()].some(u => /[ก-๛]/.test(u));
   const isThaiFont = hasThai || /angsana|cordia|browallia|dillenia|freesia|iris|jasmine|kodchiang|lily|sarabun|tahoma|leelawadee|thai|kanit|prompt/i.test(font.displayName);
-  if (!unknownCodes.length && !isThaiFont) return;
-
   const suspiciousAscii = isThaiFont
     ? [...font.usedCodes].filter(c => {
         const u = font.toUni.get(c);
         return !!u && /^[\x21-\x7E]$/.test(u);
       })
     : [];
-  if (!unknownCodes.length && !suspiciousAscii.length) return;
 
   const refs = getCanvasFontRefSet(font);
   if (!refs) return;
@@ -1452,7 +1461,7 @@ async function getPageContent(doc: PDFDocument, pageIndex: number): Promise<{ co
     const obj = doc.context.lookup(ref);
     if (!(obj instanceof PDFRawStream)) return;
     if (content.length) content += '\n';
-    const text = new TextDecoder('latin1').decode(decodePDFRawStream(obj).decode());
+    const text = bytesToBinaryString(decodePDFRawStream(obj).decode());
     segments.push({ ref: ref instanceof PDFRef ? ref : null, arrayIndex, start: content.length, end: content.length + text.length });
     content += text;
   };
@@ -1623,7 +1632,7 @@ export async function loadEditDocument(bytes: ArrayBuffer): Promise<EditDocument
         const refKey = `${raw.objectNumber}_${raw.generationNumber}`;
         formUses.set(refKey, (formUses.get(refKey) || 0) + 1);
         let formContent: string;
-        try { formContent = new TextDecoder('latin1').decode(decodePDFRawStream(x).decode()); } catch { continue; }
+        try { formContent = bytesToBinaryString(decodePDFRawStream(x).decode()); } catch { continue; }
         if (!/\b(Tj|TJ|Do)\b|['"]/.test(formContent)) continue;
         const formRes = (x.dict.lookup(PDFName.of('Resources')) as PDFDict | undefined) ?? res;
         const formFonts = await loadFonts(formRes);

@@ -454,12 +454,18 @@ export async function removeWatermarkFromPdf(file: File, keyword?: string): Prom
           let decompressed = '';
           let isFlated = false;
 
+          const bytesToBin = (b: Uint8Array) => {
+            let s = '';
+            for (let k = 0; k < b.length; k += 0x8000) s += String.fromCharCode(...b.subarray(k, k + 0x8000));
+            return s;
+          };
+
           try {
             const inflated = pako.inflate(raw);
-            decompressed = new TextDecoder('latin1').decode(inflated);
+            decompressed = bytesToBin(inflated);
             isFlated = true;
           } catch {
-            decompressed = new TextDecoder('latin1').decode(raw);
+            decompressed = bytesToBin(raw);
           }
 
           const hasWatermarkBlock = /q\s*\/GS-[^\s]+\s*gs[\s\S]*?ET\s*Q\s*/.test(decompressed);
@@ -2861,7 +2867,9 @@ async function buildMissingGlyphRecoveryMap(pdfBytes: ArrayBuffer): Promise<Map<
         const toUnicode = obj.lookup(PDFName.of('ToUnicode'));
         if (toUnicode instanceof PDFRawStream) {
           const cmapBytes = decodePDFRawStream(toUnicode).decode();
-          mappedCids = parseToUnicodeMappedCids(new TextDecoder('latin1').decode(cmapBytes));
+          let cmapStr = '';
+          for (let k = 0; k < cmapBytes.length; k += 0x8000) cmapStr += String.fromCharCode(...cmapBytes.subarray(k, k + 0x8000));
+          mappedCids = parseToUnicodeMappedCids(cmapStr);
         }
 
         const fontBytes = decodePDFRawStream(fontFile).decode();
