@@ -539,6 +539,23 @@ export const ToolIcon: React.FC<ToolIconProps> = ({ toolId, size = 48, className
           </>
         );
 
+      case 'excel_clean':
+        // Emerald green Excel sheet with sparkle clean & unhide eye accent
+        return (
+          <>
+            <rect x="6" y="7" width="32" height="34" rx="5.5" fill="#10B981" />
+            {/* Grid cells */}
+            <rect x="11" y="13" width="22" height="5" rx="1.2" fill="#FFFFFF" fillOpacity="0.95" />
+            <rect x="11" y="21" width="9.5" height="5" rx="1.2" fill="#FFFFFF" fillOpacity="0.85" />
+            <rect x="23.5" y="21" width="9.5" height="5" rx="1.2" fill="#FFFFFF" fillOpacity="0.85" />
+            <rect x="11" y="29" width="9.5" height="5" rx="1.2" fill="#FFFFFF" fillOpacity="0.85" />
+            <rect x="23.5" y="29" width="9.5" height="5" rx="1.2" fill="#FFFFFF" fillOpacity="0.85" />
+            {/* Clean sparkle badge bottom-right */}
+            <circle cx="36" cy="35" r="8.5" fill="#047857" stroke="#FFFFFF" strokeWidth="2" />
+            <path d="M36 30.2L37.2 33.8L40.8 35L37.2 36.2L36 39.8L34.8 36.2L31.2 35L34.8 33.8Z" fill="#FFFFFF" />
+          </>
+        );
+
       default:
         return (
           <>

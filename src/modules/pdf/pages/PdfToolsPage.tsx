@@ -56,6 +56,12 @@ import { ModuleTaskbar } from '../../../components/ModuleTaskbar';
 import { Document, Page, pdfjs } from 'react-pdf';
 import { blurSensitiveData } from '../services/pdfSensitiveBlur';
 import { generateQuotationPdf, buildPromptPayPayload } from '../services/quotationPdf';
+import {
+  cleanAndUnhideExcel,
+  DEFAULT_EXCEL_CLEAN_OPTIONS,
+  type ExcelCleanOptions,
+  type ExcelCleanResult,
+} from '../services/excelCleanCore';
 import { generatePowerOfAttorneyPdf } from '../services/templates/powerOfAttorneyPdf';
 import { generateSalaryCertPdf } from '../services/templates/salaryCertPdf';
 import { generateRentContractPdf, DEFAULT_RENT_CLAUSES } from '../services/templates/rentContractPdf';
@@ -97,10 +103,12 @@ type ToolType =
   | 'unlock' | 'remove_metadata' | 'protect' | 'repair'
   // 5. Business (4)
   | 'quotation_maker' | 'doc_templates' | 'qr_generator' | 'barcode_generator'
+  // 6. Excel (1)
+  | 'excel_clean'
   // Alias
   | 'burst';
 
-type ToolCategory = 'pages' | 'convert' | 'edit_sign' | 'security' | 'business';
+type ToolCategory = 'pages' | 'convert' | 'edit_sign' | 'security' | 'business' | 'excel';
 type ToolTheme = 'violet' | 'rose' | 'sky' | 'teal' | 'amber' | 'indigo';
 
 interface ThemePalette {
@@ -222,6 +230,7 @@ const TOOL_CATEGORIES: { id: ToolCategory; label: string }[] = [
   { id: 'edit_sign', label: 'แก้ไขและเซ็นชื่อ' },
   { id: 'security', label: 'ความปลอดภัย' },
   { id: 'business', label: 'เอกสารและธุรกิจ' },
+  { id: 'excel', label: 'Excel' },
 ];
 
 const TOOL_CATALOG: ToolMeta[] = [
@@ -937,6 +946,21 @@ const TOOL_CATALOG: ToolMeta[] = [
     step2Label: 'เลือกรหัสและรูปแบบบาร์โค้ด',
     ctaLabel: 'สร้าง Barcode และดาวน์โหลด',
   },
+  {
+    id: 'excel_clean',
+    category: 'excel',
+    theme: 'teal',
+    name: 'ล้างรูปแบบ & ปลดซ่อน Excel',
+    enName: 'Clean & Unhide Excel',
+    title: 'ล้างการจัดรูปแบบส่วนเกิน ปลดซ่อนแถว/คอลัมน์/ชีต และปรับขอบเขตข้อมูล Excel',
+    description: 'ลบเซลล์ว่างที่มีรูปแบบเกินจำเป็น ปลด Hide ทุกแถว คอลัมน์ และชีต พร้อมปรับขอบเขตข้อมูล โดยคงข้อมูลและสูตรคำนวณครบถ้วน',
+    uploadLabel: 'เลือกไฟล์ Excel (.xlsx / .xlsm) ที่ต้องการล้างรูปแบบและปลดซ่อน',
+    uploadSubtext: 'ลบเซลล์ว่างส่วนเกิน • ปลดซ่อนแถว คอลัมน์ และชีต • ปรับ Used Range โดยคงข้อมูลและสูตรคำนวณครบถ้วน',
+    badge: 'Clean & Unhide',
+    icon: FileSpreadsheet,
+    step2Label: 'ตั้งค่าการล้างรูปแบบและปลดซ่อน',
+    ctaLabel: 'ทำความสะอาดและดาวน์โหลด Excel',
+  },
 ];
 
 const UPCOMING_TOOLS_PREVIEW = [
@@ -1320,6 +1344,9 @@ export default function PdfTools() {
   const [qrWifiSsid, setQrWifiSsid] = useState('');
   const [qrWifiPassword, setQrWifiPassword] = useState('');
   const [qrWifiSecurity, setQrWifiSecurity] = useState<'WPA' | 'WEP' | 'nopass'>('WPA');
+  // Excel Clean & Unhide states
+  const [excelCleanOptions, setExcelCleanOptions] = useState<ExcelCleanOptions>(DEFAULT_EXCEL_CLEAN_OPTIONS);
+  const [excelCleanResult, setExcelCleanResult] = useState<ExcelCleanResult | null>(null);
   const [barcodeInputText, setBarcodeInputText] = useState('QS20261120001');
   const [barcodeFormat, setBarcodeFormat] = useState('CODE128');
   // ใบเสนอราคา: ข้อมูลทั้งฟอร์ม (บริษัท/ผู้ขาย/การชำระเงิน จำไว้ในเบราว์เซอร์ — ดู QuotationForm)
@@ -1968,6 +1995,8 @@ export default function PdfTools() {
         return '.docx,.doc,.txt,application/vnd.openxmlformats-officedocument.wordprocessingml.document';
       case 'excel_to_pdf':
         return '.xlsx,.xlsm,.ods,.csv,.tsv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.oasis.opendocument.spreadsheet,text/csv';
+      case 'excel_clean':
+        return '.xlsx,.xlsm,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel.sheet.macroEnabled.12';
       case 'ppt_to_pdf':
         return '.pptx,.ppt,application/vnd.openxmlformats-officedocument.presentationml.presentation';
       case 'scan_enhance':
@@ -2093,6 +2122,7 @@ export default function PdfTools() {
       setLongImageResult(null);
       setCompareResult(null);
       setImgCompressResult(null);
+      setExcelCleanResult(null);
     };
 
     if (activeTool === 'repair') {
@@ -2142,6 +2172,14 @@ export default function PdfTools() {
         resetOutputStates();
       } else {
         alert('กรุณาเลือกไฟล์ตาราง Excel (.xlsx), OpenDocument (.ods) หรือ .csv ที่ต้องการแปลงเป็น PDF');
+      }
+    } else if (activeTool === 'excel_clean') {
+      const validXlsx = newFiles.find(f => /\.(xlsx|xlsm)$/i.test(f.name) || f.type.includes('spreadsheetml') || f.type.includes('macroEnabled'));
+      if (validXlsx) {
+        setFiles([validXlsx]);
+        resetOutputStates();
+      } else {
+        alert('กรุณาเลือกไฟล์ Microsoft Excel (.xlsx หรือ .xlsm) ที่ต้องการล้างรูปแบบและปลดซ่อน');
       }
     } else if (activeTool === 'ppt_to_pdf') {
       const validPpt = newFiles.find(f => /\.(pptx|ppt)$/i.test(f.name) || f.type.includes('presentation'));
@@ -2878,6 +2916,16 @@ export default function PdfTools() {
       } else if (activeTool === 'excel_to_pdf') {
         const bytes = await excelToPdf(files[0]);
         handleProcessSuccess(new Blob([bytes as any], { type: 'application/pdf' }), `${files[0].name.replace(/\.[^/.]+$/, '')}.pdf`, 'แปลง Excel เป็น PDF');
+      } else if (activeTool === 'excel_clean') {
+        const res = await cleanAndUnhideExcel(files[0], excelCleanOptions);
+        setExcelCleanResult(res);
+        const isXlsm = /\.xlsm$/i.test(files[0].name);
+        const ext = isXlsm ? 'xlsm' : 'xlsx';
+        const mime = isXlsm
+          ? 'application/vnd.ms-excel.sheet.macroEnabled.12'
+          : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+        const base = files[0].name.replace(/\.(xlsx|xlsm)$/i, '');
+        handleProcessSuccess(new Blob([res.bytes as any], { type: mime }), `cleaned_${base}.${ext}`, 'ล้างรูปแบบ & ปลดซ่อน Excel สำเร็จ');
       } else if (activeTool === 'ppt_to_pdf') {
         const bytes = await pptToPdf(files[0]);
         handleProcessSuccess(new Blob([bytes as any], { type: 'application/pdf' }), `${files[0].name.replace(/\.[^/.]+$/, '')}.pdf`, 'แปลง PowerPoint เป็น PDF');
@@ -3818,6 +3866,8 @@ export default function PdfTools() {
                           ? 'รองรับ Microsoft Word (.DOCX)'
                           : activeTool === 'excel_to_pdf'
                           ? 'รองรับ Excel (.XLSX, .CSV)'
+                          : activeTool === 'excel_clean'
+                          ? 'รองรับ Excel (.XLSX, .XLSM)'
                           : activeTool === 'ppt_to_pdf'
                           ? 'รองรับ PowerPoint (.PPTX)'
                           : activeTool === 'scan_enhance' || activeTool === 'ocr_pdf'
@@ -5066,6 +5116,158 @@ export default function PdfTools() {
                     </div>
                   )}
 
+                  {/* CASE 3.7b: Excel Clean & Unhide Workspace Card */}
+                  {activeTool === 'excel_clean' && (
+                    <div className="bg-white border border-slate-200/90 rounded-3xl p-6 md:p-8 shadow-sm max-w-3xl mx-auto space-y-6 my-4">
+                      <div className="flex flex-col sm:flex-row sm:items-center gap-4 pb-5 border-b border-slate-100">
+                        <div className={`w-14 h-14 rounded-2xl ${activeTheme.iconBox} flex items-center justify-center shrink-0`}>
+                          <FileSpreadsheet size={26} />
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-teal-50 text-teal-800 text-[11px] font-bold border border-teal-200 mb-1">
+                            <span>Microsoft Excel (.XLSX / .XLSM)</span>
+                          </div>
+                          <h3 className="text-base font-extrabold text-slate-900 truncate" title={files[0].name}>
+                            {files[0].name}
+                          </h3>
+                          <p className="text-xs font-mono text-slate-500 mt-0.5">
+                            ขนาดไฟล์เดิม: {formatFileSize(files[0].size)} • ประมวลผลภายในเครื่อง 100%
+                          </p>
+                        </div>
+                      </div>
+
+                      {!excelCleanResult ? (
+                        <div className="space-y-3">
+                          <div className="text-xs font-bold text-slate-700">รายการที่ระบบจะดำเนินการให้ไฟล์นี้:</div>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                            {[
+                              { on: excelCleanOptions.clearFormatting, title: 'Clear Formatting เซลล์ว่าง', desc: 'ลบเซลล์ว่างที่มีการตกแต่งรูปแบบโดยไม่จำเป็น' },
+                              { on: excelCleanOptions.unhideRows, title: 'ปลด Hide ทุกแถว (Unhide Rows)', desc: 'แสดงแถวที่ถูกซ่อนและแถวความสูง 0 ทั้งหมด' },
+                              { on: excelCleanOptions.unhideColumns, title: 'ปลด Hide ทุกคอลัมน์ (Unhide Columns)', desc: 'แสดงคอลัมน์ที่ถูกซ่อนและคอลัมน์ความกว้าง 0' },
+                              { on: excelCleanOptions.unhideSheets, title: 'แสดงชีตทั้งหมด (Unhide Sheets)', desc: 'ปลดซ่อนทั้งชีตแบบ Hidden และ VeryHidden' },
+                              { on: excelCleanOptions.resetUsedRange, title: 'ปรับขอบเขตข้อมูล (Reset Used Range)', desc: 'ลดพื้นที่ใช้งานส่วนเกินเพื่อให้เปิดไฟล์ได้เร็วขึ้น' },
+                              { on: true, title: 'คงข้อมูล สูตร และโครงสร้างครบถ้วน', desc: 'ไม่แตะค่าข้อมูล สูตรคำนวณ (<f>) และสไตล์ของข้อมูลจริง' },
+                            ].map((item, idx) => (
+                              <div
+                                key={idx}
+                                className={`p-3 rounded-2xl border flex items-start gap-2.5 ${
+                                  item.on ? 'bg-teal-50/50 border-teal-200/80 text-slate-800' : 'bg-slate-50 border-slate-200 text-slate-400'
+                                }`}
+                              >
+                                <CheckCircle2 size={15} className={`mt-0.5 shrink-0 ${item.on ? 'text-teal-600' : 'text-slate-300'}`} />
+                                <div>
+                                  <div className="font-bold">{item.title}</div>
+                                  <div className="text-[11px] opacity-80 mt-0.5 leading-relaxed">{item.desc}</div>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="space-y-5">
+                          <div className="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 flex flex-wrap items-center justify-between gap-3">
+                            <div className="flex items-center gap-2.5">
+                              <CheckCircle2 size={20} className="text-emerald-600 shrink-0" />
+                              <div>
+                                <div className="text-sm font-extrabold text-emerald-950">ทำความสะอาดและปลดซ่อน Excel สำเร็จแล้ว</div>
+                                <div className="text-xs text-emerald-800 mt-0.5">
+                                  ขนาดไฟล์: <span className="font-mono font-bold">{formatFileSize(excelCleanResult.originalSize)}</span>
+                                  {' → '}
+                                  <span className="font-mono font-bold">{formatFileSize(excelCleanResult.cleanedSize)}</span>
+                                  {excelCleanResult.sizeSavedPct > 0 && (
+                                    <span className="ml-1.5 px-1.5 py-0.5 rounded-md bg-emerald-600 text-white text-[10px] font-bold">
+                                      ลดลง {excelCleanResult.sizeSavedPct}%
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const isXlsm = /\.xlsm$/i.test(files[0].name);
+                                const ext = isXlsm ? 'xlsm' : 'xlsx';
+                                const mime = isXlsm
+                                  ? 'application/vnd.ms-excel.sheet.macroEnabled.12'
+                                  : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+                                const base = files[0].name.replace(/\.(xlsx|xlsm)$/i, '');
+                                downloadBlob(new Blob([excelCleanResult.bytes as any], { type: mime }), `cleaned_${base}.${ext}`);
+                              }}
+                              className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer shadow-sm"
+                            >
+                              <Download size={14} />
+                              <span>ดาวน์โหลดอีกครั้ง</span>
+                            </button>
+                          </div>
+
+                          {/* Summary Metrics */}
+                          <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 text-center">
+                            {[
+                              { label: 'ชีตที่ปลดซ่อน', val: excelCleanResult.unhiddenSheets },
+                              { label: 'แถวที่ปลดซ่อน', val: excelCleanResult.unhiddenRows },
+                              { label: 'คอลัมน์ที่ปลดซ่อน', val: excelCleanResult.unhiddenCols },
+                              { label: 'เซลล์ว่างที่ล้าง', val: excelCleanResult.clearedCells },
+                              { label: 'แถวว่างที่ลบ', val: excelCleanResult.removedEmptyRows },
+                            ].map((stat, i) => (
+                              <div key={i} className="p-3 rounded-2xl bg-slate-50 border border-slate-200/80">
+                                <div className="text-lg font-extrabold font-mono text-teal-700">{stat.val.toLocaleString()}</div>
+                                <div className="text-[11px] font-semibold text-slate-600 mt-0.5">{stat.label}</div>
+                              </div>
+                            ))}
+                          </div>
+
+                          {/* Per-Sheet Table */}
+                          <div className="border border-slate-200 rounded-2xl overflow-hidden">
+                            <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 text-xs font-bold text-slate-700">
+                              สรุปรายชีต ({excelCleanResult.totalSheets} ชีต)
+                            </div>
+                            <div className="overflow-x-auto">
+                              <table className="w-full text-xs text-left">
+                                <thead className="bg-slate-50/60 text-[11px] text-slate-500 border-b border-slate-200">
+                                  <tr>
+                                    <th className="py-2 px-3 font-bold">ชื่อชีต</th>
+                                    <th className="py-2 px-3 font-bold">ขอบเขตข้อมูล (เดิม → ใหม่)</th>
+                                    <th className="py-2 px-3 font-bold text-right">ปลดซ่อน (แถว/คอลัมน์)</th>
+                                    <th className="py-2 px-3 font-bold text-right">ล้างเซลล์ว่าง</th>
+                                    <th className="py-2 px-3 font-bold text-right">ข้อมูล / สูตร</th>
+                                  </tr>
+                                </thead>
+                                <tbody className="divide-y divide-slate-100">
+                                  {excelCleanResult.sheets.map((sh, idx) => (
+                                    <tr key={idx} className="hover:bg-slate-50/70">
+                                      <td className="py-2 px-3 font-bold text-slate-800">
+                                        <div className="flex items-center gap-1.5">
+                                          <span>{sh.name}</span>
+                                          {sh.wasHidden && (
+                                            <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-bold">
+                                              ปลดซ่อนชีต
+                                            </span>
+                                          )}
+                                        </div>
+                                      </td>
+                                      <td className="py-2 px-3 font-mono text-[11px] text-slate-600">
+                                        {sh.oldDimension} → <span className="font-bold text-teal-700">{sh.newDimension}</span>
+                                      </td>
+                                      <td className="py-2 px-3 font-mono text-right text-slate-700">
+                                        {sh.unhiddenRows} / {sh.unhiddenCols}
+                                      </td>
+                                      <td className="py-2 px-3 font-mono text-right text-slate-700">
+                                        {sh.clearedCells.toLocaleString()}
+                                      </td>
+                                      <td className="py-2 px-3 font-mono text-right text-slate-600">
+                                        {sh.dataCellCount.toLocaleString()} / {sh.formulaCount.toLocaleString()}
+                                      </td>
+                                    </tr>
+                                  ))}
+                                </tbody>
+                              </table>
+                            </div>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
                   {/* CASE 3.8: Compare PDFs Side-by-Side Desk */}
                   {activeTool === 'compare_pdf' && (
                     <div className={`bg-white border border-slate-200/90 rounded-3xl p-6 md:p-8 shadow-sm ${compareResult ? 'max-w-none' : 'max-w-4xl'} mx-auto space-y-6`}>
@@ -5286,6 +5488,7 @@ export default function PdfTools() {
                     activeTool !== 'compress_images' &&
                     activeTool !== 'word_to_pdf' &&
                     activeTool !== 'excel_to_pdf' &&
+                    activeTool !== 'excel_clean' &&
                     activeTool !== 'ppt_to_pdf' &&
                     activeTool !== 'compare_pdf' &&
                     !isImageFile(files[0]) &&
@@ -7194,6 +7397,38 @@ export default function PdfTools() {
                 <div className="space-y-4">
                   <div className="p-4 bg-teal-50 rounded-2xl border border-teal-200 text-xs text-teal-900 leading-relaxed">
                     📊 <strong>แปลง Excel เป็น PDF:</strong> แปลงตารางคำนวณ .xlsx เป็นไฟล์ PDF พร้อมสไตล์ตารางและเส้นกริดสลับสีอ่านง่าย
+                  </div>
+                </div>
+              )}
+              {activeTool === 'excel_clean' && (
+                <div className="space-y-4">
+                  <div className="p-4 bg-teal-50 rounded-2xl border border-teal-200 text-xs text-teal-900 leading-relaxed">
+                    ✨ <strong>ล้างรูปแบบ & ปลดซ่อน Excel:</strong> ลบเซลล์ว่างส่วนเกิน ปลดซ่อนแถว/คอลัมน์/ชีต และปรับขอบเขตข้อมูลใหม่โดยคงข้อมูล สูตรคำนวณ และโครงสร้างชีตไว้ครบถ้วน
+                  </div>
+                  <div className="space-y-2">
+                    <div className="text-xs font-bold text-slate-800">เลือกการทำงาน</div>
+                    {([
+                      { key: 'clearFormatting', label: 'Clear Formatting ลบเซลล์ว่างตกแต่งเกินจำเป็น' },
+                      { key: 'unhideRows', label: 'ปลด Hide ทุกแถว (Unhide Rows)' },
+                      { key: 'unhideColumns', label: 'ปลด Hide ทุกคอลัมน์ (Unhide Columns)' },
+                      { key: 'unhideSheets', label: 'แสดงชีตทั้งหมด (Unhide Sheets)' },
+                      { key: 'resetUsedRange', label: 'ปรับขอบเขตข้อมูล (Reset Used Range)' },
+                    ] as const).map(opt => (
+                      <label
+                        key={opt.key}
+                        className="flex items-start gap-2.5 p-2.5 rounded-xl border border-slate-200 hover:bg-slate-50 cursor-pointer text-xs text-slate-700"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={excelCleanOptions[opt.key]}
+                          onChange={e =>
+                            setExcelCleanOptions(prev => ({ ...prev, [opt.key]: e.target.checked }))
+                          }
+                          className="mt-0.5 rounded border-slate-300 text-teal-600 focus:ring-teal-500 cursor-pointer"
+                        />
+                        <span className="font-semibold leading-snug">{opt.label}</span>
+                      </label>
+                    ))}
                   </div>
                 </div>
               )}
