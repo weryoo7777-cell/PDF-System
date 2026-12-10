@@ -9,10 +9,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { pdfjs } from 'react-pdf';
 import {
   ArrowLeft, ArrowRight, ZoomIn, ZoomOut, Undo2, Redo2, Download, FileEdit, X, AlertTriangle,
-  CheckCircle2, Type, Search, RefreshCw, FolderOpen, Info, PencilLine, Save,
+  CheckCircle2, Type, Search, RefreshCw, FolderOpen, Info, PencilLine, Save, Sparkles, Scan,
 } from 'lucide-react';
 import {
-  loadEditDocument, applyLineEdit, installFullFont, visualCheckEdit, describeFont, repairBrokenTitle,
+  loadEditDocument, applyLineEdit, installFullFont, repairToUnicodeWithFullFonts, visualCheckEdit, describeFont, repairBrokenTitle,
   listFormFields, fillFormFields, type FormFieldBox,
   detectBlankSlots, writeTextInSlot, detectBoxGroups, fillBoxGroup, type BlankSlot, type BoxGroup,
   drawMark, eraseInBox, detectBoxCells,
@@ -267,18 +267,89 @@ export default function PdfTextEditor({ file, onClose, onBackToHub, onDownload }
     return () => window.removeEventListener('keydown', onKey);
   }, [editingLine]);
 
-  // โหลดไฟล์ครั้งแรก
+  const cacheFullFont = useCallback((name: string, bytes: Uint8Array) => {
+    const key = name.toLowerCase();
+    if (!bundledFonts.current.some(f => f.name.toLowerCase() === key)) {
+      bundledFonts.current.push({ name, bytes });
+    }
+  }, []);
+
+  /** ค้นหาฟอนต์ฉบับเต็มที่ติดตั้งในเครื่องซึ่งชื่อตรงกับฟอนต์ใน PDF (ใช้ Chrome/Edge Local Font Access API) */
+  const collectMatchingLocalFonts = useCallback(async (targetFonts: PdfFontInfo[]): Promise<{ name: string; bytes: Uint8Array }[]> => {
+    if (typeof window === 'undefined' || !('queryLocalFonts' in window)) return [];
+    const all: any[] = await (window as any).queryLocalFonts();
+    const norm = (s: string) => (s || '').toLowerCase().replace(/[\s\-_,]+/g, '').replace(/(regular|normal|mt|psmt)$/i, '');
+    const picked: any[] = [];
+    const seen = new Set<string>();
+    for (const tf of targetFonts) {
+      const want = norm(tf.displayName);
+      if (!want) continue;
+      const matches = all.filter(lf => {
+        const ps = norm(lf.postscriptName);
+        const fn = norm(lf.fullName);
+        const fam = norm(lf.family);
+        return ps === want || fn === want || fam === want
+          || (fam.length >= 4 && (want.startsWith(fam) || fam.startsWith(want)))
+          || (fn.length >= 4 && (want.includes(fn) || fn.includes(want)));
+      });
+      for (const m of matches.slice(0, 4)) {
+        const id = m.postscriptName || m.fullName;
+        if (id && !seen.has(id)) { seen.add(id); picked.push(m); }
+      }
+      if (picked.length >= 12) break;
+    }
+    const out: { name: string; bytes: Uint8Array }[] = [];
+    for (const m of picked) {
+      try {
+        const blob = await m.blob();
+        const bytes = new Uint8Array(await blob.arrayBuffer());
+        // ข้าม .ttc (collection)
+        if (String.fromCharCode(...bytes.slice(0, 4)) === 'ttcf') continue;
+        out.push({ name: m.fullName || m.postscriptName || 'LocalFont', bytes });
+      } catch { /* ignore */ }
+    }
+    return out;
+  }, []);
+
+  // โหลดไฟล์ครั้งแรก (ถ้ามีตัวอักษร U+FFFD และเบราว์เซอร์เคยอนุญาตสิทธิ์ฟอนต์ในเครื่องไว้แล้ว จะถอดรหัสให้อัตโนมัติทันที)
   useEffect(() => {
     let cancelled = false;
     (async () => {
       try {
-        const bytes = new Uint8Array(await file.arrayBuffer());
-        const doc = await loadEditDocument(bytes.slice().buffer);
+        let bytes = new Uint8Array(await file.arrayBuffer());
+        let doc = await loadEditDocument(bytes.slice().buffer);
         if (cancelled) return;
-        setVersions([{ bytes, label: 'ต้นฉบับ' }]);
+        let autoDecodedMsg: string | null = null;
+        if (doc.unknownCount > 0 && typeof window !== 'undefined' && 'queryLocalFonts' in window) {
+          try {
+            const perm = await (navigator as any).permissions?.query?.({ name: 'local-fonts' });
+            if (perm?.state === 'granted') {
+              const targetFonts = doc.unknownFontIds.map(id => doc.fonts.get(id)).filter((f): f is PdfFontInfo => !!f);
+              const locals = await collectMatchingLocalFonts(targetFonts);
+              if (locals.length && !cancelled) {
+                const repaired = await repairToUnicodeWithFullFonts(bytes.slice().buffer, locals);
+                if (repaired.ok && repaired.bytes && !cancelled) {
+                  for (const mf of repaired.matchedFullFonts) cacheFullFont(mf.name, mf.bytes);
+                  bytes = new Uint8Array(repaired.bytes);
+                  doc = await loadEditDocument(bytes.slice().buffer);
+                  autoDecodedMsg = repaired.message;
+                }
+              }
+            }
+          } catch { /* ถ้าไม่มีสิทธิ์ให้ผู้ใช้กดปุ่มถอดรหัสเองได้ */ }
+        }
+        if (cancelled) return;
+        setVersions([{ bytes, label: autoDecodedMsg ? 'ต้นฉบับ (ถอดรหัสฟอนต์อัตโนมัติ)' : 'ต้นฉบับ' }]);
         setCursor(0);
         setEd(doc);
         setPageIndex(0);
+        if (autoDecodedMsg) {
+          setReport({
+            kind: 'ok',
+            title: 'ถอดรหัสข้อความภาษาไทยอัตโนมัติเรียบร้อย',
+            details: [autoDecodedMsg, '✓ ภาพหน้าเดิมไม่เปลี่ยนแม้แต่พิกเซลเดียว และพร้อมแก้ไขด้วยฟอนต์เดิมแล้ว'],
+          });
+        }
       } catch (err: any) {
         if (cancelled) return;
         const msg = String(err?.message || err);
@@ -288,7 +359,7 @@ export default function PdfTextEditor({ file, onClose, onBackToHub, onDownload }
       }
     })();
     return () => { cancelled = true; };
-  }, [file]);
+  }, [file, collectMatchingLocalFonts, cacheFullFont]);
 
   // เรนเดอร์หน้าและคำนวณกรอบบรรทัด
   useEffect(() => {
@@ -564,6 +635,7 @@ export default function PdfTextEditor({ file, onClose, onBackToHub, onDownload }
     setVersions(v => [...v.slice(0, cursor + 1), { bytes, label }]);
     setCursor(c => c + 1);
     setEd(doc);
+    return doc;
   }, [cursor]);
 
   const goTo = async (idx: number) => {
@@ -792,27 +864,163 @@ export default function PdfTextEditor({ file, onClose, onBackToHub, onDownload }
     } finally { setBusy(null); }
   };
 
-  /** ติดตั้งฟอนต์ฉบับเต็ม (ต้องเป็นฟอนต์เดียวกับที่ฝัง ตรวจทุก glyph) */
+  /** ติดตั้งฟอนต์ฉบับเต็ม หรือถอดรหัส ToUnicode จากเส้นขอบ glyph (รองรับ subset ที่เรียง GID ใหม่ / CIDToGIDMap) */
   const useFullFont = async (font: PdfFontInfo, fontBytes: Uint8Array, sourceName: string) => {
     if (!current) return;
     setBusy('กำลังตรวจว่าเป็นฟอนต์เดียวกัน...');
     try {
       const res = await installFullFont(current.bytes.slice().buffer, font.id, fontBytes);
-      if (!res.ok || !res.bytes) {
-        setReport({ kind: 'error', title: `ไม่ใช้ฟอนต์ "${sourceName}"`, details: [res.report.message] });
+      if (res.ok && res.bytes) {
+        cacheFullFont(sourceName, fontBytes);
+        const visual = await visualCheckEdit(pdfjs, current.bytes, res.bytes, pageIndex, [0, 0, 0, 0]);
+        const newDoc = await pushVersion(res.bytes, `เติมฟอนต์ฉบับเต็ม: ${font.displayName}`);
+        if (editingLine) {
+          const refreshed = newDoc.pages[editingLine.pageIndex]?.lines.find(l => l.id === editingLine.id);
+          if (refreshed) { setEditingLine(refreshed); setEditValue(refreshed.text); }
+        }
+        setMissingFont(null);
+        setReport({
+          kind: visual.ok ? 'ok' : 'warn',
+          title: `ใช้ฟอนต์ฉบับเต็ม "${sourceName}" แล้ว — พิมพ์ตัวอักษรที่ไม่มีเดิมได้`,
+          details: [res.report.message, visual.ok ? '✓ หน้าที่แสดงอยู่เหมือนเดิมทุกพิกเซล' : `⚠ หน้าที่แสดงเปลี่ยน ${visual.changedPixelsOutside} พิกเซล — ตรวจดูอีกครั้ง`, 'ขนาดไฟล์จะใหญ่ขึ้นเพราะฝังฟอนต์ทั้งชุด'],
+        });
         return;
       }
-      const visual = await visualCheckEdit(pdfjs, current.bytes, res.bytes, pageIndex, [0, 0, 0, 0]);
-      await pushVersion(res.bytes, `เติมฟอนต์ฉบับเต็ม: ${font.displayName}`);
-      setMissingFont(null);
-      setReport({
-        kind: visual.ok ? 'ok' : 'warn',
-        title: `ใช้ฟอนต์ฉบับเต็ม "${sourceName}" แล้ว — พิมพ์ตัวอักษรที่ไม่มีเดิมได้`,
-        details: [res.report.message, visual.ok ? '✓ หน้าที่แสดงอยู่เหมือนเดิมทุกพิกเซล' : `⚠ หน้าที่แสดงเปลี่ยน ${visual.changedPixelsOutside} พิกเซล — ตรวจดูอีกครั้ง`, 'ขนาดไฟล์จะใหญ่ขึ้นเพราะฝังฟอนต์ทั้งชุด'],
-      });
+      // ถ้า GID ใน subset ถูกเรียงใหม่ (หรือใช้ CIDToGIDMap แบบตาราง) ให้ลองเทียบจากเส้นขอบจริงเพื่อถอด ToUnicode + เก็บเป็นฟอนต์คู่
+      const repaired = await repairToUnicodeWithFullFonts(current.bytes.slice().buffer, [{ name: sourceName, bytes: fontBytes }]);
+      if (repaired.ok && repaired.bytes) {
+        cacheFullFont(sourceName, fontBytes);
+        const newDoc = await pushVersion(repaired.bytes, `ถอดรหัสข้อความด้วยฟอนต์: ${sourceName}`);
+        if (editingLine) {
+          const refreshed = newDoc.pages[editingLine.pageIndex]?.lines.find(l => l.id === editingLine.id);
+          if (refreshed) { setEditingLine(refreshed); setEditValue(refreshed.text); }
+        }
+        setMissingFont(null);
+        setReport({
+          kind: 'ok',
+          title: `ถอดรหัสข้อความด้วย "${sourceName}" สำเร็จ`,
+          details: [repaired.message, '✓ เก็บฟอนต์ฉบับเต็มไว้เป็นฟอนต์คู่แล้ว — พิมพ์ตัวอักษรไทยเพิ่มได้ทันทีโดยไม่เปลี่ยนภาพส่วนอื่น'],
+        });
+        return;
+      }
+      setReport({ kind: 'error', title: `ไม่ใช้ฟอนต์ "${sourceName}"`, details: [res.report.message] });
     } catch (err: any) {
       setReport({ kind: 'error', title: 'ใช้ฟอนต์ไม่สำเร็จ', details: [String(err?.message || err)] });
     } finally { setBusy(null); }
+  };
+
+  /** ถอดรหัสตัวอักษรที่เพี้ยน (U+FFFD) ทั้งไฟล์จากฟอนต์ที่ติดตั้งในเครื่องอัตโนมัติ (เช่น AngsanaNew, Tahoma, CordiaNew) */
+  const recoverUnknownFromLocalFonts = async () => {
+    if (!current || !ed) return;
+    setBusy('กำลังค้นหาฟอนต์ในเครื่องเพื่อถอดรหัสข้อความ...');
+    try {
+      const targetFonts = ed.unknownFontIds
+        .map(id => ed.fonts.get(id))
+        .filter((f): f is PdfFontInfo => !!f);
+      const candidates = await collectMatchingLocalFonts(targetFonts.length ? targetFonts : [...ed.fonts.values()]);
+      if (!candidates.length) {
+        const names = [...new Set(targetFonts.map(f => f.displayName))].join(', ') || 'ของเอกสาร';
+        setReport({
+          kind: 'warn',
+          title: `ไม่พบฟอนต์ "${names}" ในเครื่องนี้`,
+          details: ['กดปุ่ม "เลือกไฟล์ฟอนต์ (.ttf)" เพื่อระบุไฟล์ฟอนต์ต้นฉบับ หรือกด "อ่านบรรทัดนี้ด้วย OCR" เพื่ออ่านข้อความจากภาพบนหน้า'],
+        });
+        return;
+      }
+      const repaired = await repairToUnicodeWithFullFonts(current.bytes.slice().buffer, candidates);
+      if (!repaired.ok || !repaired.bytes) {
+        setReport({
+          kind: 'warn',
+          title: 'ฟอนต์ในเครื่องไม่ตรงกับรุ่นที่ฝังใน PDF',
+          details: [repaired.message, 'ลองกด "เลือกไฟล์ฟอนต์ (.ttf)" รุ่นเดียวกับเอกสาร หรือใช้ปุ่ม "อ่านบรรทัดนี้ด้วย OCR"'],
+        });
+        return;
+      }
+      for (const mf of repaired.matchedFullFonts) cacheFullFont(mf.name, mf.bytes);
+      const newDoc = await pushVersion(repaired.bytes, `ถอดรหัสข้อความ (${repaired.matchedFontNames.join(', ')})`);
+      if (editingLine) {
+        const refreshed = newDoc.pages[editingLine.pageIndex]?.lines.find(l => l.id === editingLine.id);
+        if (refreshed) { setEditingLine(refreshed); setEditValue(refreshed.text); }
+      }
+      setReport({
+        kind: repaired.remainingUnknown === 0 ? 'ok' : 'warn',
+        title: repaired.remainingUnknown === 0 ? 'ถอดรหัสข้อความภาษาไทยครบทุกตัวแล้ว' : 'ถอดรหัสข้อความเพิ่มแล้ว',
+        details: [repaired.message, '✓ ภาพส่วนอื่นของหน้าไม่เปลี่ยนแม้แต่พิกเซลเดียว และพร้อมแก้ไขได้ทันที'],
+      });
+    } catch (err: any) {
+      setReport({
+        kind: 'error',
+        title: 'อ่านฟอนต์ในเครื่องไม่ได้',
+        details: [String(err?.message || err), 'เบราว์เซอร์อาจไม่อนุญาตสิทธิ์ Local Fonts — ใช้ปุ่ม "เลือกไฟล์ฟอนต์ (.ttf)" หรือ "อ่านบรรทัดนี้ด้วย OCR" แทนได้'],
+      });
+    } finally { setBusy(null); }
+  };
+
+  /** อ่านบรรทัดที่กำลังแก้ไขจากภาพที่เรนเดอร์จริงด้วย Tesseract OCR (tha+eng) เมื่อไฟล์ต้นฉบับไม่บอกความหมายตัวอักษร */
+  const ocrEditingLine = async () => {
+    if (!current || !editingLine) return;
+    setBusy('กำลังอ่านข้อความบรรทัดนี้ด้วย OCR...');
+    let pdf: any = null;
+    let worker: any = null;
+    try {
+      pdf = await pdfjs.getDocument({ data: current.bytes.slice() }).promise;
+      const page = await pdf.getPage(editingLine.pageIndex + 1);
+      const renderScale = 3.5;
+      const vp = page.getViewport({ scale: renderScale });
+      const [rx1, ry1, rx2, ry2] = vp.convertToViewportRectangle(editingLine.bbox);
+      const padX = Math.max(16, Math.round((Math.abs(ry2 - ry1)) * 0.6));
+      const padY = Math.max(12, Math.round((Math.abs(ry2 - ry1)) * 0.45));
+      const sx = Math.max(0, Math.floor(Math.min(rx1, rx2) - padX));
+      const sy = Math.max(0, Math.floor(Math.min(ry1, ry2) - padY));
+      const sw = Math.min(Math.ceil(vp.width) - sx, Math.ceil(Math.abs(rx2 - rx1) + padX * 2));
+      const sh = Math.min(Math.ceil(vp.height) - sy, Math.ceil(Math.abs(ry2 - ry1) + padY * 2));
+      const fullCanvas = document.createElement('canvas');
+      fullCanvas.width = Math.ceil(vp.width);
+      fullCanvas.height = Math.ceil(vp.height);
+      const fctx = fullCanvas.getContext('2d')!;
+      fctx.fillStyle = '#ffffff';
+      fctx.fillRect(0, 0, fullCanvas.width, fullCanvas.height);
+      await page.render({ canvasContext: fctx, viewport: vp, canvas: fullCanvas } as any).promise;
+      const crop = document.createElement('canvas');
+      crop.width = Math.max(1, sw);
+      crop.height = Math.max(1, sh);
+      const cctx = crop.getContext('2d')!;
+      cctx.fillStyle = '#ffffff';
+      cctx.fillRect(0, 0, crop.width, crop.height);
+      cctx.drawImage(fullCanvas, sx, sy, sw, sh, 0, 0, sw, sh);
+
+      const tesseractMod: any = await import('tesseract.js');
+      const createWorker = tesseractMod.createWorker || tesseractMod.default?.createWorker;
+      if (!createWorker) throw new Error('ไม่พบเครื่องมือ OCR');
+      worker = await createWorker('tha+eng', 1, {
+        workerPath: '/tesseract/worker.min.js',
+        corePath: '/tesseract/',
+        errorHandler: () => {},
+      });
+      const ret = await worker.recognize(crop);
+      const rawText = String(ret?.data?.text || '')
+        .replace(/[\r\n]+/g, ' ')
+        .replace(/([ก-๛])\s+([ก-๛])/g, '$1$2')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (!rawText) {
+        setReport({ kind: 'warn', title: 'OCR อ่านข้อความบรรทัดนี้ไม่ชัด', details: ['ลองพิมพ์ข้อความใหม่ด้วยตนเอง หรือกด "ถอดรหัสจากฟอนต์ในเครื่อง"'] });
+        return;
+      }
+      setEditValue(rawText);
+      markTyping();
+      setReport({
+        kind: 'ok',
+        title: 'อ่านบรรทัดนี้ด้วย OCR แล้ว',
+        details: [`ข้อความที่อ่านได้: "${rawText}" — ตรวจสอบความถูกต้องแล้วกดบันทึก (Enter) ได้เลย`],
+      });
+    } catch (err: any) {
+      setReport({ kind: 'error', title: 'อ่านด้วย OCR ไม่สำเร็จ', details: [String(err?.message || err)] });
+    } finally {
+      try { await worker?.terminate?.(); } catch { /* ignore */ }
+      try { pdf?.destroy?.(); } catch { /* ignore */ }
+      setBusy(null);
+    }
   };
 
   const pickFontFile = (font: PdfFontInfo) => {
@@ -1286,6 +1494,34 @@ export default function PdfTextEditor({ file, onClose, onBackToHub, onDownload }
                   className="w-full resize-y bg-white border-2 border-violet-400 focus:border-violet-600 rounded-lg px-2 py-1.5 outline-none text-slate-900 text-sm leading-relaxed"
                   style={{ fontFamily: 'Sarabun, Tahoma, sans-serif' }}
                 />
+                {(editingLine.text.includes('\uFFFD') || editValue.includes('\uFFFD')) && (
+                  <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 space-y-2 text-[11px] text-amber-900">
+                    <div className="font-bold flex items-center gap-1">
+                      <AlertTriangle size={12} className="text-amber-600 shrink-0" />
+                      <span>พบตัวอักษรที่ไฟล์ไม่ได้แนบรหัสภาษาไทย ({'\uFFFD'})</span>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {localFontsSupported && (
+                        <button
+                          type="button"
+                          disabled={!!busy}
+                          onClick={recoverUnknownFromLocalFonts}
+                          className="flex-1 inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-md bg-violet-600 hover:bg-violet-700 disabled:opacity-40 text-white font-bold cursor-pointer"
+                        >
+                          <Sparkles size={12} /> ถอดรหัสจากฟอนต์ในเครื่อง
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={!!busy}
+                        onClick={ocrEditingLine}
+                        className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-md bg-white hover:bg-amber-100 disabled:opacity-40 text-amber-900 border border-amber-300 font-bold cursor-pointer"
+                      >
+                        <Scan size={12} /> อ่านด้วย OCR
+                      </button>
+                    </div>
+                  </div>
+                )}
                 <div className={`px-2 py-1 rounded-md text-[11px] font-semibold ${
                   previewState.status === 'missing' || previewState.status === 'error' ? 'bg-rose-50 text-rose-700 border border-rose-200'
                     : previewState.status === 'ok' ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
@@ -1434,6 +1670,30 @@ export default function PdfTextEditor({ file, onClose, onBackToHub, onDownload }
             <div className="space-y-1.5">
               <div className="font-bold text-slate-800 flex items-center gap-1"><Info size={13} /> ข้อควรรู้ของไฟล์นี้</div>
               {ed.warnings.map((w, i) => <div key={i} className="p-2 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 leading-relaxed">{w}</div>)}
+              {ed.unknownCount > 0 && (
+                <div className="flex flex-wrap gap-1.5 pt-1">
+                  {localFontsSupported && (
+                    <button
+                      type="button"
+                      disabled={!!busy}
+                      onClick={recoverUnknownFromLocalFonts}
+                      className="flex-1 inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-700 disabled:opacity-40 text-white font-bold cursor-pointer"
+                    >
+                      <Sparkles size={12} /> ถอดรหัสข้อความที่เพี้ยนอัตโนมัติ
+                    </button>
+                  )}
+                  {ed.unknownFontIds[0] && ed.fonts.get(ed.unknownFontIds[0]) && (
+                    <button
+                      type="button"
+                      disabled={!!busy}
+                      onClick={() => pickFontFile(ed.fonts.get(ed.unknownFontIds[0])!)}
+                      className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg border border-violet-300 text-violet-700 hover:bg-violet-50 disabled:opacity-40 font-bold cursor-pointer"
+                    >
+                      <FolderOpen size={12} /> เลือกไฟล์ .ttf
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
           )}
 
