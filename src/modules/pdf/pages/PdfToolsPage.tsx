@@ -3093,6 +3093,21 @@ export default function PdfTools() {
     (activeTool === 'repair' &&
       (isDiagnosing || isDeepScanning || (!repairDiagnosis?.canRepair && !deepScanResult?.canSalvage)));
 
+  const hubSearchInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (viewMode !== 'hub') return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        hubSearchInputRef.current?.focus();
+        hubSearchInputRef.current?.select();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [viewMode]);
+
   return (
     <div className="flex flex-col h-screen w-full bg-[#F8FAFC] text-slate-900 font-sans antialiased overflow-hidden select-none">
       <ModuleTaskbar
@@ -3221,57 +3236,62 @@ export default function PdfTools() {
         /* ============================================================================
          * VIEW MODE 1: ALL TOOLS BENTO HUB (Bright, Cheerful, Scalable to 50+ Tools)
          * ============================================================================ */
-        <div className="flex-1 min-h-0 overflow-y-auto bg-gradient-to-b from-violet-50/50 via-[#F8FAFC] to-[#F8FAFC]">
-          <div className="max-w-[1440px] mx-auto px-4 py-6 md:px-8 md:py-8 space-y-7">
-            {/* Vibrant Aurora Hero & Search Bar */}
-            <div className="relative rounded-3xl bg-gradient-to-r from-violet-600 via-indigo-600 to-sky-500 p-6 md:p-8 text-white shadow-lg shadow-indigo-500/10 overflow-hidden">
-              <div className="relative z-10 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
-                <div className="space-y-2 max-w-2xl">
-                  <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/15 backdrop-blur-xs text-xs font-semibold">
-                    <Sparkles size={13} aria-hidden="true" />
-                    <span>PDF & Document Super App • รองรับการขยายเครื่องมือไม่จำกัด</span>
-                  </div>
-                  <h1 className="text-xl md:text-2xl font-extrabold tracking-tight">
-                    คลังเครื่องมือจัดการเอกสาร PDF ครบวงจร
-                  </h1>
-                  <p className="text-xs md:text-sm text-indigo-100 leading-relaxed">
-                    เลือกเครื่องมือจากหมวดหมู่ด้านล่าง หรือกดติดดาว (★) เครื่องมือที่ใช้บ่อยเพื่อปักหมุดไว้ด้านบนสุด
-                  </p>
-                </div>
-
-                {/* Global Hub Search Box */}
-                <div className="w-full lg:w-96 relative shrink-0">
-                  <Search size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" aria-hidden="true" />
-                  <input
-                    type="text"
-                    value={toolSearch}
-                    onChange={e => setToolSearch(e.target.value)}
-                    placeholder="ค้นหาเครื่องมือ (เช่น รวมไฟล์, ลายน้ำ, รหัสผ่าน)..."
-                    aria-label="ค้นหาเครื่องมือในคลังทั้งหมด"
-                    className="w-full pl-10 pr-9 py-3 text-xs md:text-sm bg-white text-slate-900 rounded-2xl shadow-md placeholder:text-slate-400 focus:outline-none focus:ring-4 focus:ring-white/30"
-                  />
-                  {toolSearch && (
-                    <button
-                      type="button"
-                      onClick={() => setToolSearch('')}
-                      aria-label="ล้างคำค้นหา"
-                      className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
-                    >
-                      <X size={15} aria-hidden="true" />
-                    </button>
-                  )}
+        <div className="flex-1 min-h-0 overflow-y-auto bg-[#F8FAFC]">
+          <div className="max-w-[1440px] mx-auto px-4 py-6 md:px-8 md:py-8 space-y-6">
+            {/* Clean Light Studio Hero Banner */}
+            <div className="relative rounded-3xl bg-gradient-to-r from-white via-[#F7FAFF] to-[#EDF3FF] border border-slate-200/90 p-6 md:p-8 text-slate-900 shadow-sm overflow-hidden">
+              {/* Decorative Right Dot-Grid & Soft Document Illustration */}
+              <div
+                aria-hidden="true"
+                className="pointer-events-none select-none absolute inset-y-0 right-0 w-full md:w-[52%] overflow-hidden"
+              >
+                <div
+                  className="absolute inset-0 opacity-60"
+                  style={{
+                    backgroundImage: 'radial-gradient(#cbd5e1 1.25px, transparent 1.25px)',
+                    backgroundSize: '18px 18px',
+                    WebkitMaskImage: 'linear-gradient(to right, transparent 0%, rgba(0,0,0,0.9) 35%, black 100%)',
+                    maskImage: 'linear-gradient(to right, transparent 0%, rgba(0,0,0,0.9) 35%, black 100%)',
+                  }}
+                />
+                {/* Ambient Soft Blue Glow */}
+                <div className="hidden sm:block absolute -right-12 -top-12 w-72 h-72 rounded-full bg-sky-200/40 blur-3xl" />
+                <div className="hidden sm:block absolute right-24 -bottom-16 w-64 h-64 rounded-full bg-indigo-200/40 blur-3xl" />
+                {/* Back Tilted Document Card */}
+                <div className="hidden md:block absolute right-[72px] top-6 w-40 h-52 rounded-2xl bg-gradient-to-br from-sky-200/70 via-indigo-200/60 to-violet-200/70 border border-white/60 shadow-sm -rotate-12" />
+                {/* Front Tilted Document Card with Soft Lines */}
+                <div className="hidden md:flex flex-col gap-3 absolute right-4 top-3 w-44 h-56 rounded-2xl bg-gradient-to-b from-white/95 to-slate-50/90 border border-slate-200/70 shadow-lg shadow-indigo-500/10 p-5 rotate-[11deg]">
+                  <div className="h-2.5 w-2/3 rounded-full bg-slate-200/90" />
+                  <div className="h-2 w-full rounded-full bg-slate-200/70" />
+                  <div className="h-2 w-11/12 rounded-full bg-slate-200/70" />
+                  <div className="h-2 w-5/6 rounded-full bg-slate-200/60" />
+                  <div className="mt-2 h-2 w-full rounded-full bg-slate-200/60" />
+                  <div className="h-2 w-3/4 rounded-full bg-slate-200/50" />
                 </div>
               </div>
 
-              {/* Category Filter Tabs inside Hero */}
-              <div className="relative z-10 mt-6 pt-5 border-t border-white/15 flex items-center gap-2 overflow-x-auto pb-1">
+              <div className="relative z-10 flex flex-col gap-2 max-w-2xl">
+                <div className="inline-flex items-center gap-1.5 w-fit px-3 py-1 rounded-full bg-indigo-50/90 border border-indigo-200/80 text-indigo-700 text-xs font-semibold">
+                  <Sparkles size={13} className="text-indigo-500" aria-hidden="true" />
+                  <span>PDF & Document Super App • รองรับการขยายเครื่องมือไม่จำกัด</span>
+                </div>
+                <h1 className="text-xl md:text-2xl font-extrabold tracking-tight text-slate-900 mt-0.5">
+                  คลังเครื่องมือจัดการเอกสาร PDF ครบวงจร
+                </h1>
+                <p className="text-xs md:text-sm text-slate-500 leading-relaxed">
+                  เลือกเครื่องมือจากหมวดหมู่ด้านล่าง หรือกดติดดาว (★) เครื่องมือที่ใช้บ่อยเพื่อปักหมุดไว้ด้านบนสุด
+                </p>
+              </div>
+
+              {/* Category Filter Pills inside Hero */}
+              <div className="relative z-10 mt-6 pt-5 border-t border-slate-200/80 flex items-center gap-2 overflow-x-auto pb-1">
                 <button
                   type="button"
                   onClick={() => setHubCategory('all')}
-                  className={`px-3.5 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition-all cursor-pointer ${
+                  className={`px-4 py-1.5 rounded-full text-xs font-bold whitespace-nowrap transition-all cursor-pointer ${
                     hubCategory === 'all'
-                      ? 'bg-white text-indigo-700 shadow-xs'
-                      : 'bg-white/10 text-white hover:bg-white/20'
+                      ? 'bg-[#1E3A8A] text-white shadow-sm'
+                      : 'bg-white/95 text-slate-700 border border-slate-200/90 hover:border-indigo-300 hover:text-indigo-700 shadow-sm'
                   }`}
                 >
                   ทั้งหมด ({TOOL_CATALOG.length})
@@ -3279,13 +3299,17 @@ export default function PdfTools() {
                 <button
                   type="button"
                   onClick={() => setHubCategory('favorites')}
-                  className={`px-3.5 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap flex items-center gap-1.5 transition-all cursor-pointer ${
+                  className={`px-4 py-1.5 rounded-full text-xs font-bold whitespace-nowrap flex items-center gap-1.5 transition-all cursor-pointer ${
                     hubCategory === 'favorites'
-                      ? 'bg-amber-400 text-slate-950 shadow-xs'
-                      : 'bg-white/10 text-white hover:bg-white/20'
+                      ? 'bg-[#1E3A8A] text-white shadow-sm'
+                      : 'bg-white/95 text-slate-700 border border-slate-200/90 hover:border-indigo-300 hover:text-indigo-700 shadow-sm'
                   }`}
                 >
-                  <Star size={12} className="fill-current" aria-hidden="true" />
+                  <Star
+                    size={12}
+                    className={hubCategory === 'favorites' ? 'fill-amber-300 text-amber-300' : 'fill-slate-500 text-slate-500'}
+                    aria-hidden="true"
+                  />
                   <span>รายการโปรด ({TOOL_CATALOG.filter(t => favoriteTools.includes(t.id)).length})</span>
                 </button>
                 {TOOL_CATEGORIES.map(cat => {
@@ -3295,10 +3319,10 @@ export default function PdfTools() {
                       key={cat.id}
                       type="button"
                       onClick={() => setHubCategory(cat.id)}
-                      className={`px-3.5 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition-all cursor-pointer ${
+                      className={`px-4 py-1.5 rounded-full text-xs font-bold whitespace-nowrap transition-all cursor-pointer ${
                         hubCategory === cat.id
-                          ? 'bg-white text-indigo-700 shadow-xs'
-                          : 'bg-white/10 text-white hover:bg-white/20'
+                          ? 'bg-[#1E3A8A] text-white shadow-sm'
+                          : 'bg-white/95 text-slate-700 border border-slate-200/90 hover:border-indigo-300 hover:text-indigo-700 shadow-sm'
                       }`}
                     >
                       {cat.label} ({count})
@@ -3308,10 +3332,10 @@ export default function PdfTools() {
               </div>
             </div>
 
-            {/* Pinned Favorites Quick Bar (When viewing 'all' and no search query) */}
-            {hubCategory === 'all' && !toolSearch && favoriteTools.length > 0 && (
-              <div className="space-y-3">
-                <div className="flex items-center justify-between">
+            {/* Pinned Favorites Header + Moved Global Search Box */}
+            <div className="space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                {hubCategory === 'all' && !toolSearch && favoriteTools.length > 0 ? (
                   <div className="flex items-center gap-2">
                     <div className="w-6 h-6 rounded-lg bg-amber-100 text-amber-600 flex items-center justify-center">
                       <Star size={14} className="fill-amber-500 text-amber-500" aria-hidden="true" />
@@ -3320,9 +3344,47 @@ export default function PdfTools() {
                       เครื่องมือที่ปักหมุดไว้ (Pinned Favorites)
                     </h2>
                   </div>
-                  <span className="text-xs text-slate-500">คลิกที่ไอคอน ★ บนการ์ดเพื่อเพิ่มหรือถอนการปักหมุด</span>
-                </div>
+                ) : toolSearch ? (
+                  <div className="flex items-center gap-2">
+                    <h2 className="text-sm font-extrabold text-slate-800">
+                      ผลการค้นหา &ldquo;{toolSearch}&rdquo;
+                    </h2>
+                    <span className="text-xs font-mono text-slate-400">({hubFilteredTools.length})</span>
+                  </div>
+                ) : (
+                  <div className="hidden sm:block" />
+                )}
 
+                {/* Global Hub Search Box (replaced the pin hint text) */}
+                <div className="w-full sm:w-80 lg:w-96 relative shrink-0 sm:ml-auto">
+                  <Search size={15} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" aria-hidden="true" />
+                  <input
+                    ref={hubSearchInputRef}
+                    type="text"
+                    value={toolSearch}
+                    onChange={e => setToolSearch(e.target.value)}
+                    placeholder="ค้นหาเครื่องมือ (เช่น รวมไฟล์, ลายน้ำ, รหัสผ่าน)..."
+                    aria-label="ค้นหาเครื่องมือในคลังทั้งหมด"
+                    className="w-full pl-10 pr-12 py-2.5 text-xs md:text-sm bg-white text-slate-900 rounded-xl border border-slate-200/90 shadow-sm placeholder:text-slate-400 focus:outline-none focus:border-indigo-400 focus:ring-4 focus:ring-indigo-500/10 transition-all"
+                  />
+                  {toolSearch ? (
+                    <button
+                      type="button"
+                      onClick={() => setToolSearch('')}
+                      aria-label="ล้างคำค้นหา"
+                      className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                    >
+                      <X size={15} aria-hidden="true" />
+                    </button>
+                  ) : (
+                    <kbd className="hidden sm:inline-flex items-center px-1.5 py-0.5 text-[10px] font-mono font-semibold text-slate-400 bg-slate-100 border border-slate-200/80 rounded-md absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none">
+                      ⌘K
+                    </kbd>
+                  )}
+                </div>
+              </div>
+
+              {hubCategory === 'all' && !toolSearch && favoriteTools.length > 0 && (
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
                   {TOOL_CATALOG.filter(t => favoriteTools.includes(t.id)).map(tool => {
                     return (
@@ -3351,11 +3413,26 @@ export default function PdfTools() {
                     );
                   })}
                 </div>
-              </div>
-            )}
+              )}
+            </div>
 
             {/* Categorized Bento Tool Grids */}
-            {hubCategory === 'all' ? (
+            {hubFilteredTools.length === 0 ? (
+              <div className="bg-white rounded-2xl border border-slate-200/90 py-14 px-6 text-center space-y-2.5">
+                <p className="text-sm font-bold text-slate-700">ไม่พบเครื่องมือที่ตรงกับคำค้นหา</p>
+                <p className="text-xs text-slate-500">ลองเปลี่ยนคำค้นหาหรือเลือกหมวดหมู่ &ldquo;ทั้งหมด&rdquo;</p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setToolSearch('');
+                    setHubCategory('all');
+                  }}
+                  className="mt-2 inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-[#1E3A8A] text-white text-xs font-bold hover:bg-indigo-800 transition-colors cursor-pointer"
+                >
+                  แสดงเครื่องมือทั้งหมด
+                </button>
+              </div>
+            ) : hubCategory === 'all' ? (
               <div className="space-y-7">
                 {TOOL_CATEGORIES.map(cat => {
                   const catTools = hubFilteredTools.filter(t => t.category === cat.id);
