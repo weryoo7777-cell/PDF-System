@@ -1169,7 +1169,6 @@ export default function PdfTools() {
     setFiles([]);
     navigate('/');
   };
-  const [sidebarCategory, setSidebarCategory] = useState<'all' | 'favorites' | ToolCategory>('all');
   const [hubCategory, setHubCategory] = useState<'all' | 'favorites' | ToolCategory>('all');
   const [toolSearch, setToolSearch] = useState('');
   const [favoriteTools, setFavoriteTools] = useState<ToolType[]>(() => {
@@ -1717,21 +1716,6 @@ export default function PdfTools() {
   );
 
   const activeTheme = THEME_PALETTES[currentToolMeta.theme];
-
-  const filteredTools = useMemo(() => {
-    const q = toolSearch.trim().toLowerCase();
-    return TOOL_CATALOG.filter(t => {
-      const matchesQuery =
-        !q ||
-        t.name.toLowerCase().includes(q) ||
-        t.enName.toLowerCase().includes(q) ||
-        t.description.toLowerCase().includes(q);
-      if (!matchesQuery) return false;
-      if (sidebarCategory === 'all') return true;
-      if (sidebarCategory === 'favorites') return favoriteTools.includes(t.id);
-      return t.category === sidebarCategory;
-    });
-  }, [toolSearch, sidebarCategory, favoriteTools]);
 
   const hubFilteredTools = useMemo(() => {
     const q = toolSearch.trim().toLowerCase();
@@ -3109,12 +3093,6 @@ export default function PdfTools() {
     (activeTool === 'repair' &&
       (isDiagnosing || isDeepScanning || (!repairDiagnosis?.canRepair && !deepScanResult?.canSalvage)));
 
-  const activeToolBtnRef = useRef<HTMLButtonElement | null>(null);
-
-  useEffect(() => {
-    activeToolBtnRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-  }, [activeTool]);
-
   return (
     <div className="flex flex-col h-screen w-full bg-[#F8FAFC] text-slate-900 font-sans antialiased overflow-hidden select-none">
       <ModuleTaskbar
@@ -3487,184 +3465,10 @@ export default function PdfTools() {
         </div>
       ) : (
         /* ============================================================================
-         * VIEW MODE 2: BRIGHT, COLOR-ADAPTIVE 3-PANE STUDIO WORKSPACE
+         * VIEW MODE 2: BRIGHT, COLOR-ADAPTIVE 2-PANE STUDIO WORKSPACE
          * ============================================================================ */
         <div className="flex-1 min-h-0 w-full flex flex-col lg:flex-row overflow-y-auto lg:overflow-hidden border-t border-slate-200/90 bg-white">
-          
-          {/* PANE 1: SCALABLE LEFT DOCK — Category Tabs + Search + Color-Coded Tools */}
-          <aside className="w-full lg:w-[276px] shrink-0 bg-[#F8FAFC] border-b lg:border-b-0 lg:border-r border-slate-200/90 flex flex-col lg:h-full min-h-0">
-            {/* Top All-Tools Hub Button + Search + Category Filter Chips */}
-            <div className="p-3 border-b border-slate-200/80 bg-white space-y-2.5 shrink-0">
-              <button
-                type="button"
-                onClick={() => goToHub()}
-                className="w-full py-2 px-3 rounded-xl bg-gradient-to-r from-violet-50 via-indigo-50 to-sky-50 hover:from-violet-100 hover:to-sky-100 border border-indigo-200/80 text-indigo-900 flex items-center justify-between transition-all cursor-pointer shadow-2xs"
-              >
-                <div className="flex items-center gap-2">
-                  <div className="w-6 h-6 rounded-lg bg-indigo-600 text-white flex items-center justify-center">
-                    <LayoutGrid size={13} aria-hidden="true" />
-                  </div>
-                  <span className="text-xs font-extrabold">ดูคลังเครื่องมือทั้งหมด</span>
-                </div>
-                <span className="text-[10px] font-mono font-bold bg-white text-indigo-700 px-1.5 py-0.5 rounded-md border border-indigo-200/60">
-                  {TOOL_CATALOG.length}+
-                </span>
-              </button>
-
-              {/* Search Input */}
-              <div className="relative">
-                <Search size={13} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" aria-hidden="true" />
-                <input
-                  type="text"
-                  value={toolSearch}
-                  onChange={e => setToolSearch(e.target.value)}
-                  placeholder="ค้นหาเครื่องมือด่วน..."
-                  aria-label="ค้นหาเครื่องมือจัดการ PDF"
-                  className="w-full pl-8 pr-7 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-xl text-slate-900 placeholder:text-slate-400 focus:outline-none focus:bg-white focus:border-indigo-500 transition-colors"
-                />
-                {toolSearch && (
-                  <button
-                    type="button"
-                    onClick={() => setToolSearch('')}
-                    aria-label="ล้างคำค้นหา"
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
-                  >
-                    <X size={13} aria-hidden="true" />
-                  </button>
-                )}
-              </div>
-
-              {/* Scalable Category Filter Pills (Ready for 50+ tools) */}
-              <div className="flex items-center gap-1 overflow-x-auto pb-0.5 no-scrollbar">
-                <button
-                  type="button"
-                  onClick={() => setSidebarCategory('all')}
-                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap transition-colors cursor-pointer ${
-                    sidebarCategory === 'all'
-                      ? 'bg-slate-900 text-white'
-                      : 'bg-slate-100 text-slate-600 hover:bg-slate-200/70'
-                  }`}
-                >
-                  ทั้งหมด
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSidebarCategory('favorites')}
-                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap flex items-center gap-1 transition-colors cursor-pointer ${
-                    sidebarCategory === 'favorites'
-                      ? 'bg-amber-500 text-white'
-                      : 'bg-amber-50 text-amber-800 border border-amber-200/70 hover:bg-amber-100'
-                  }`}
-                >
-                  <Star size={10} className="fill-current" aria-hidden="true" />
-                  <span>ติดดาว</span>
-                </button>
-                {TOOL_CATEGORIES.map(cat => (
-                  <button
-                    key={cat.id}
-                    type="button"
-                    onClick={() => setSidebarCategory(cat.id)}
-                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap transition-colors cursor-pointer ${
-                      sidebarCategory === cat.id
-                        ? 'bg-slate-900 text-white'
-                        : 'bg-slate-100 text-slate-600 hover:bg-slate-200/70'
-                    }`}
-                  >
-                    {cat.shortLabel}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* Color-Coded Tool List */}
-            <nav className="flex-1 overflow-y-auto px-2.5 py-2.5 space-y-3 min-h-0" aria-label="รายการเครื่องมือ PDF">
-              {TOOL_CATEGORIES.map(category => {
-                const categoryTools = filteredTools.filter(t => t.category === category.id);
-                if (categoryTools.length === 0) return null;
-
-                return (
-                  <div key={category.id} className="space-y-1">
-                    <div className="px-2 flex items-center gap-1.5">
-                      <span className={`w-1.5 h-1.5 rounded-full ${category.dotColor}`} aria-hidden="true" />
-                      <span className="text-[10px] font-extrabold text-slate-400 uppercase tracking-wider">
-                        {category.label}
-                      </span>
-                    </div>
-
-                    <div className="space-y-0.5">
-                      {categoryTools.map(tool => {
-                        const isActive = activeTool === tool.id;
-                        const palette = THEME_PALETTES[tool.theme];
-                        const isFav = favoriteTools.includes(tool.id);
-
-                        return (
-                          <button
-                            key={tool.id}
-                            ref={isActive ? activeToolBtnRef : null}
-                            type="button"
-                            onClick={() => switchTool(tool.id)}
-                            className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-xl border text-left transition-all duration-150 cursor-pointer group ${
-                              isActive
-                                ? palette.activeNav
-                                : 'bg-transparent border-transparent text-slate-700 hover:bg-white hover:border-slate-200/80 hover:shadow-2xs'
-                            }`}
-                          >
-                            <div className="flex items-center gap-2.5 min-w-0">
-                              <ToolIcon
-                                toolId={tool.id}
-                                size={26}
-                                className="transition-transform group-hover:scale-105"
-                              />
-                              <span className="text-[13px] font-semibold truncate">{tool.name}</span>
-                            </div>
-
-                            <div className="flex items-center gap-1 shrink-0 ml-1">
-                              {tool.badge && (
-                                <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded-full border ${palette.pill}`}>
-                                  {tool.badge}
-                                </span>
-                              )}
-                              <span
-                                role="button"
-                                tabIndex={-1}
-                                onClick={e => toggleFavorite(tool.id, e)}
-                                title={isFav ? 'ถอนปักหมุด' : 'ปักหมุดรายการโปรด'}
-                                className={`p-1 rounded transition-opacity ${
-                                  isFav
-                                    ? 'opacity-100 text-amber-400'
-                                    : 'opacity-0 group-hover:opacity-100 text-slate-300 hover:text-amber-400'
-                                }`}
-                              >
-                                <Star size={11} className={isFav ? 'fill-amber-400' : ''} aria-hidden="true" />
-                              </span>
-                            </div>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                );
-              })}
-
-              {filteredTools.length === 0 && (
-                <div className="text-center py-8 px-3">
-                  <p className="text-xs text-slate-500 mb-2">ไม่พบเครื่องมือในหมวดที่เลือก</p>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setToolSearch('');
-                      setSidebarCategory('all');
-                    }}
-                    className="text-xs font-bold text-indigo-600 hover:underline cursor-pointer"
-                  >
-                    แสดงเครื่องมือทั้งหมด
-                  </button>
-                </div>
-              )}
-            </nav>
-          </aside>
-
-          {/* PANE 2: CENTER COLOR-ADAPTIVE WORKSPACE CANVAS */}
+          {/* PANE 1: CENTER COLOR-ADAPTIVE WORKSPACE CANVAS */}
           <main className="flex-1 flex flex-col min-w-0 min-h-0 bg-[#F8FAFC] overflow-hidden">
             {/* Vibrant Color-Adaptive Header Strip with Back Button (Zero Clip on 1280px) */}
             <header className={`px-4 sm:px-5 py-3 bg-gradient-to-r ${activeTheme.headerBg} border-b border-slate-200/80 flex items-center justify-between gap-3 shrink-0`}>
