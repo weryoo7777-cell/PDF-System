@@ -35,7 +35,7 @@ import {
   readPdfMetadata, removePdfMetadata,
   type HeaderFooterOptions, type StampOptions, type PdfMetadataOptions,
   resizePdfPages, splitPdfBySize,
-  generateQrCodeSvg, generateQrVoucherPdf, generateBarcodeSvg, generateBarcodePdf,
+  generateQrCodeSvg, generateQrCodePng, generateQrVoucherPdf, buildWifiQrPayload, generateBarcodeSvg, generateBarcodePdf,
   generateTemplatePdf,
   pdfToDocx, docxToPdf, excelToPdf, pdfToExcel, pptToPdf, compressImageFile, comparePdfs,
   buildCompareReportPdf, type ComparePageView, type CompareChange, type CompareChangeKind,
@@ -55,7 +55,7 @@ import BankStatementToolView from '../components/BankStatementToolView';
 import { ModuleTaskbar } from '../../../components/ModuleTaskbar';
 import { Document, Page, pdfjs } from 'react-pdf';
 import { blurSensitiveData } from '../services/pdfSensitiveBlur';
-import { generateQuotationPdf } from '../services/quotationPdf';
+import { generateQuotationPdf, buildPromptPayPayload } from '../services/quotationPdf';
 import { generatePowerOfAttorneyPdf } from '../services/templates/powerOfAttorneyPdf';
 import { generateSalaryCertPdf } from '../services/templates/salaryCertPdf';
 import { generateRentContractPdf, DEFAULT_RENT_CLAUSES } from '../services/templates/rentContractPdf';
@@ -1314,6 +1314,12 @@ export default function PdfTools() {
   const [resizePageFormat, setResizePageFormat] = useState<'a3' | 'a4' | 'a5' | 'letter' | 'legal'>('a4');
   const [splitMaxMb, setSplitMaxMb] = useState<number>(10);
   const [qrInputText, setQrInputText] = useState('https://qs-accounting.com');
+  const [qrMode, setQrMode] = useState<'text' | 'promptpay' | 'wifi'>('text');
+  const [qrPromptPayId, setQrPromptPayId] = useState('');
+  const [qrPromptPayAmount, setQrPromptPayAmount] = useState('');
+  const [qrWifiSsid, setQrWifiSsid] = useState('');
+  const [qrWifiPassword, setQrWifiPassword] = useState('');
+  const [qrWifiSecurity, setQrWifiSecurity] = useState<'WPA' | 'WEP' | 'nopass'>('WPA');
   const [barcodeInputText, setBarcodeInputText] = useState('QS20261120001');
   const [barcodeFormat, setBarcodeFormat] = useState('CODE128');
   // ใบเสนอราคา: ข้อมูลทั้งฟอร์ม (บริษัท/ผู้ขาย/การชำระเงิน จำไว้ในเบราว์เซอร์ — ดู QuotationForm)
@@ -1458,11 +1464,136 @@ export default function PdfTools() {
     }
   }, [activeTool, files]);
 
-  useEffect(() => {
-    if (activeTool === 'qr_generator') {
-      generateQrCodeSvg(qrInputText || 'https://qs-accounting.com').then(setLiveQrSvg);
+  const qrResolved = useMemo(() => {
+    if (qrMode === 'promptpay') {
+      const digits = qrPromptPayId.replace(/\D/g, '');
+      const rawAmt = qrPromptPayAmount.replace(/,/g, '').trim();
+      let amountNum: number | undefined;
+      if (rawAmt) {
+        const parsed = Number(rawAmt);
+        if (!Number.isFinite(parsed) || parsed <= 0) {
+          return {
+            payload: null as string | null,
+            error: 'จำนวนเงินไม่ถูกต้อง กรุณากรอกตัวเลขที่มากกว่า 0 หรือเว้นว่างไว้',
+            pdfHeading: 'QR Code ชำระเงินพร้อมเพย์ (PromptPay)',
+            pdfSubtitle: '',
+            fileStem: 'promptpay_qr',
+            promptPayLabel: '',
+            detectedPromptPay: null as { id: string; amount: string } | null,
+          };
+        }
+        amountNum = Math.round(parsed * 100) / 100;
+      }
+      const payload = buildPromptPayPayload(qrPromptPayId, amountNum);
+      if (!payload) {
+        return {
+          payload: null as string | null,
+          error: digits.length === 0
+            ? 'กรุณากรอกเบอร์มือถือ 10 หลัก, เลขบัตรประชาชน/ผู้เสียภาษี 13 หลัก หรือ e-Wallet 15 หลัก'
+            : 'รูปแบบเลขพร้อมเพย์ไม่ถูกต้อง — ต้องเป็นเบอร์มือถือ 10 หลัก (ขึ้นต้นด้วย 0), เลขประจำตัว 13 หลัก หรือ e-Wallet 15 หลัก',
+          pdfHeading: 'QR Code ชำระเงินพร้อมเพย์ (PromptPay)',
+          pdfSubtitle: '',
+          fileStem: 'promptpay_qr',
+          promptPayLabel: '',
+          detectedPromptPay: null as { id: string; amount: string } | null,
+        };
+      }
+      let targetKind = 'e-Wallet (15 หลัก)';
+      let displayId = digits;
+      if (digits.length === 10 && digits.startsWith('0')) {
+        targetKind = 'เบอร์มือถือ';
+        displayId = `${digits.slice(0, 3)}-${digits.slice(3, 6)}-${digits.slice(6)}`;
+      } else if (digits.length === 11 && digits.startsWith('66')) {
+        targetKind = 'เบอร์มือถือ';
+        const local = `0${digits.slice(2)}`;
+        displayId = `${local.slice(0, 3)}-${local.slice(3, 6)}-${local.slice(6)}`;
+      } else if (digits.length === 13) {
+        targetKind = 'เลขบัตรประชาชน / ผู้เสียภาษี';
+        displayId = `${digits.slice(0, 1)}-${digits.slice(1, 5)}-${digits.slice(5, 10)}-${digits.slice(10, 12)}-${digits.slice(12)}`;
+      }
+      const amtText = amountNum
+        ? `ยอดชำระ ${amountNum.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} บาท`
+        : 'ไม่ระบุยอดเงิน (ผู้โอนกรอกเอง)';
+      return {
+        payload,
+        error: null as string | null,
+        pdfHeading: 'QR Code ชำระเงินพร้อมเพย์ (PromptPay)',
+        pdfSubtitle: `พร้อมเพย์ (${targetKind}): ${displayId} • ${amtText}`,
+        fileStem: `promptpay_${digits}`,
+        promptPayLabel: `${targetKind} ${displayId} • ${amtText}`,
+        detectedPromptPay: null as { id: string; amount: string } | null,
+      };
     }
-  }, [activeTool, qrInputText]);
+
+    if (qrMode === 'wifi') {
+      const payload = buildWifiQrPayload(qrWifiSsid, qrWifiPassword, qrWifiSecurity);
+      if (!payload) {
+        return {
+          payload: null as string | null,
+          error: 'กรุณากรอกชื่อเครือข่าย Wi-Fi (SSID)',
+          pdfHeading: 'QR Code เชื่อมต่อ Wi-Fi',
+          pdfSubtitle: '',
+          fileStem: 'wifi_qr',
+          promptPayLabel: '',
+          detectedPromptPay: null as { id: string; amount: string } | null,
+        };
+      }
+      return {
+        payload,
+        error: null as string | null,
+        pdfHeading: 'QR Code เชื่อมต่อ Wi-Fi',
+        pdfSubtitle: `เครือข่าย Wi-Fi: ${qrWifiSsid.trim()} (${qrWifiSecurity === 'nopass' ? 'ไม่ใช้รหัสผ่าน' : qrWifiSecurity})`,
+        fileStem: `wifi_${qrWifiSsid.trim().replace(/[^a-zA-Z0-9_-]/g, '_') || 'network'}`,
+        promptPayLabel: '',
+        detectedPromptPay: null as { id: string; amount: string } | null,
+      };
+    }
+
+    const trimmed = qrInputText.trim();
+    const ppUrlMatch = trimmed.match(/promptpay\.io\/([0-9-]+)(?:\/([0-9.]+))?/i);
+    const detectedPromptPay = ppUrlMatch
+      ? { id: ppUrlMatch[1], amount: ppUrlMatch[2] || '' }
+      : null;
+
+    if (!trimmed) {
+      return {
+        payload: null as string | null,
+        error: 'กรุณากรอกข้อความหรือ URL สำหรับสร้าง QR Code',
+        pdfHeading: 'QR Code Document',
+        pdfSubtitle: undefined as string | undefined,
+        fileStem: 'qrcode',
+        promptPayLabel: '',
+        detectedPromptPay,
+      };
+    }
+    return {
+      payload: trimmed,
+      error: null as string | null,
+      pdfHeading: 'QR Code Document',
+      pdfSubtitle: undefined as string | undefined,
+      fileStem: 'qrcode',
+      promptPayLabel: '',
+      detectedPromptPay,
+    };
+  }, [qrMode, qrPromptPayId, qrPromptPayAmount, qrWifiSsid, qrWifiPassword, qrWifiSecurity, qrInputText]);
+
+  useEffect(() => {
+    if (activeTool !== 'qr_generator') return;
+    if (!qrResolved.payload) {
+      setLiveQrSvg('');
+      return;
+    }
+    let cancelled = false;
+    generateQrCodeSvg(qrResolved.payload)
+      .then(svg => {
+        if (!cancelled) setLiveQrSvg(svg);
+      })
+      .catch(err => {
+        console.error('[QR Preview]', err);
+        if (!cancelled) setLiveQrSvg('');
+      });
+    return () => { cancelled = true; };
+  }, [activeTool, qrResolved.payload]);
 
   useEffect(() => {
     if (activeTool === 'barcode_generator') {
@@ -2680,11 +2811,16 @@ export default function PdfTools() {
         const bytes = await buildTemplatePdf(selectedTemplate);
         downloadTemplatePdf(bytes, selectedTemplate, templateFileName(selectedTemplate));
       } else if (activeTool === 'qr_generator') {
-        const qrUrl = await generateQrCodeSvg(qrInputText || 'https://qs-accounting.com');
-        setQrResultUrl(qrUrl);
-        const svgStr = decodeURIComponent(qrUrl.replace('data:image/svg+xml;utf8,', ''));
-        const blob = new Blob([svgStr], { type: 'image/svg+xml' });
-        handleProcessSuccess(blob, 'qrcode.svg', 'สร้าง QR Code สำเร็จ');
+        if (!qrResolved.payload) {
+          alert(qrResolved.error || 'กรุณากรอกข้อมูล QR Code ให้ถูกต้องก่อนดาวน์โหลด');
+          return;
+        }
+        const pngDataUrl = await generateQrCodePng(qrResolved.payload);
+        setQrResultUrl(pngDataUrl);
+        const base64 = pngDataUrl.split(',')[1];
+        const pngBytes = Uint8Array.from(atob(base64), c => c.charCodeAt(0));
+        const blob = new Blob([pngBytes], { type: 'image/png' });
+        handleProcessSuccess(blob, `${qrResolved.fileStem}.png`, 'สร้าง QR Code (PNG) สำเร็จ');
       } else if (activeTool === 'barcode_generator') {
         const bcSvg = generateBarcodeSvg(barcodeInputText || 'QS20261120001', barcodeFormat);
         const blob = new Blob([bcSvg], { type: 'image/svg+xml' });
@@ -3090,6 +3226,7 @@ export default function PdfTools() {
     (activeTool === 'organize' && organizeDocPages.length === 0) ||
     (activeTool === 'protect' && (!protectPassword || protectPassword !== protectConfirmPassword)) ||
     (activeTool === 'unlock' && (isCheckingUnlockEncryption || (unlockEncryptionInfo?.status === 'user_password_required' && !unlockPassword))) ||
+    (activeTool === 'qr_generator' && !qrResolved.payload) ||
     (activeTool === 'repair' &&
       (isDiagnosing || isDeepScanning || (!repairDiagnosis?.canRepair && !deepScanResult?.canSalvage)));
 
@@ -3837,75 +3974,240 @@ export default function PdfTools() {
 
                   {/* CASE G4: QR Code Studio */}
                   {activeTool === 'qr_generator' && (
-                    <div className="bg-white border border-slate-200/90 rounded-3xl p-6 md:p-8 shadow-sm max-w-2xl mx-auto text-center space-y-6">
+                    <div className="bg-white border border-slate-200/90 rounded-3xl p-6 md:p-8 shadow-sm max-w-2xl mx-auto text-center space-y-5">
                       <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-violet-50 text-violet-800 text-xs font-bold border border-violet-200">
                         <QrCode size={14} className="text-violet-600" />
-                        <span>สตูดิโอสร้าง QR Code ความละเอียดสูง (Pure Vector SVG)</span>
+                        <span>สตูดิโอสร้าง QR Code มาตรฐาน (ลิงก์ • พร้อมเพย์ EMVCo • Wi-Fi)</span>
                       </div>
 
-                      <div className="w-60 h-60 mx-auto bg-slate-50 border-2 border-dashed border-violet-300 rounded-2xl flex items-center justify-center p-3 shadow-inner">
-                        {liveQrSvg ? (
-                          <img src={liveQrSvg} alt="QR Code Preview" className="w-52 h-52 object-contain" />
+                      {/* Mode Selector Tabs */}
+                      <div className="grid grid-cols-3 gap-1.5 p-1 bg-slate-100 rounded-2xl border border-slate-200/80">
+                        {([
+                          { id: 'text', label: 'ลิงก์ / ข้อความ' },
+                          { id: 'promptpay', label: 'พร้อมเพย์ (PromptPay)' },
+                          { id: 'wifi', label: 'Wi-Fi' },
+                        ] as const).map(tab => (
+                          <button
+                            key={tab.id}
+                            type="button"
+                            onClick={() => setQrMode(tab.id)}
+                            className={`py-2 px-3 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                              qrMode === tab.id
+                                ? 'bg-white text-violet-700 shadow-sm border border-violet-200/70'
+                                : 'text-slate-600 hover:text-slate-900'
+                            }`}
+                          >
+                            {tab.label}
+                          </button>
+                        ))}
+                      </div>
+
+                      {/* Pure White High-Contrast QR Preview Box (easy to scan directly from screen) */}
+                      <div className="w-64 h-64 mx-auto bg-white border-2 border-slate-200 rounded-2xl flex items-center justify-center p-2 shadow-sm">
+                        {qrResolved.payload && liveQrSvg ? (
+                          <img src={liveQrSvg} alt="QR Code Preview" className="w-full h-full object-contain" />
                         ) : (
-                          <RefreshCw size={24} className="animate-spin text-violet-500" />
+                          <div className="flex flex-col items-center justify-center gap-2 px-4 text-slate-400">
+                            <QrCode size={44} className="opacity-35" />
+                            <span className="text-xs font-medium leading-relaxed">
+                              {qrMode === 'promptpay'
+                                ? 'กรอกเลขพร้อมเพย์ด้านล่างเพื่อสร้าง QR ชำระเงิน'
+                                : qrMode === 'wifi'
+                                ? 'กรอกชื่อเครือข่าย Wi-Fi ด้านล่าง'
+                                : 'กรอกข้อความหรือ URL ด้านล่าง'}
+                            </span>
+                          </div>
                         )}
                       </div>
 
-                      <div className="text-left space-y-2">
-                        <label className="block text-xs font-bold text-slate-700">ข้อความหรือ URL สำหรับสร้าง QR Code</label>
-                        <input
-                          type="text"
-                          value={qrInputText}
-                          onChange={e => setQrInputText(e.target.value)}
-                          placeholder="https://..."
-                          className="w-full px-3.5 py-2.5 border border-slate-300 rounded-xl text-xs font-mono font-medium focus:border-violet-500"
-                        />
-                        <div className="flex flex-wrap gap-2 pt-1 text-[11px]">
-                          <span className="text-slate-400">ตัวอย่าง:</span>
-                          <button
-                            type="button"
-                            onClick={() => setQrInputText('https://qs-accounting.com')}
-                            className="px-2 py-0.5 rounded-md bg-slate-100 hover:bg-violet-100 text-slate-600 cursor-pointer"
-                          >
-                            เว็บไซต์บริษัท
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setQrInputText('https://promptpay.io/0105562000000')}
-                            className="px-2 py-0.5 rounded-md bg-slate-100 hover:bg-violet-100 text-slate-600 cursor-pointer"
-                          >
-                            พร้อมเพย์
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setQrInputText('WIFI:S:MyOffice;T:WPA;P:SecretPass;;')}
-                            className="px-2 py-0.5 rounded-md bg-slate-100 hover:bg-violet-100 text-slate-600 cursor-pointer"
-                          >
-                            Wi-Fi
-                          </button>
+                      {/* Live Status Badge */}
+                      {qrMode === 'promptpay' && qrResolved.payload && (
+                        <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold">
+                          <CheckCircle2 size={14} className="text-emerald-600 shrink-0" />
+                          <span>มาตรฐาน Thai QR Payment • {qrResolved.promptPayLabel}</span>
                         </div>
-                      </div>
+                      )}
+                      {qrResolved.error && (
+                        <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-xs font-medium text-left">
+                          <AlertTriangle size={14} className="text-amber-600 shrink-0" />
+                          <span>{qrResolved.error}</span>
+                        </div>
+                      )}
 
-                      <div className="grid grid-cols-2 gap-3 pt-2">
+                      {/* Mode-Specific Form */}
+                      {qrMode === 'text' && (
+                        <div className="text-left space-y-2">
+                          <label className="block text-xs font-bold text-slate-700">ข้อความหรือ URL สำหรับสร้าง QR Code</label>
+                          <input
+                            type="text"
+                            value={qrInputText}
+                            onChange={e => setQrInputText(e.target.value)}
+                            placeholder="https://..."
+                            className="w-full px-3.5 py-2.5 border border-slate-300 rounded-xl text-xs font-mono font-medium focus:outline-none focus:border-violet-500"
+                          />
+                          {qrResolved.detectedPromptPay && (
+                            <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-amber-900">
+                              <span>
+                                ตรวจพบลิงก์ <b>promptpay.io</b> — ลิงก์นี้สแกนด้วยแอปธนาคารโดยตรงไม่ได้ ต้องสร้างเป็นรหัส EMVCo มาตรฐานพร้อมเพย์
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setQrPromptPayId(qrResolved.detectedPromptPay!.id);
+                                  setQrPromptPayAmount(qrResolved.detectedPromptPay!.amount);
+                                  setQrMode('promptpay');
+                                }}
+                                className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-bold whitespace-nowrap cursor-pointer shrink-0"
+                              >
+                                แปลงเป็น QR พร้อมเพย์จริง
+                              </button>
+                            </div>
+                          )}
+                          <div className="flex flex-wrap items-center gap-2 pt-1 text-[11px]">
+                            <span className="text-slate-400">ลัดไปที่:</span>
+                            <button
+                              type="button"
+                              onClick={() => setQrInputText('https://qs-accounting.com')}
+                              className="px-2.5 py-1 rounded-md bg-slate-100 hover:bg-violet-100 text-slate-600 cursor-pointer"
+                            >
+                              เว็บไซต์บริษัท
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setQrMode('promptpay')}
+                              className="px-2.5 py-1 rounded-md bg-sky-50 hover:bg-sky-100 text-sky-700 font-semibold border border-sky-200/70 cursor-pointer"
+                            >
+                              สร้าง QR พร้อมเพย์จริง →
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setQrMode('wifi')}
+                              className="px-2.5 py-1 rounded-md bg-slate-100 hover:bg-violet-100 text-slate-600 cursor-pointer"
+                            >
+                              สร้าง QR Wi-Fi →
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
+                      {qrMode === 'promptpay' && (
+                        <div className="text-left space-y-3 bg-sky-50/60 border border-sky-200/80 rounded-2xl p-4">
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                            <div>
+                              <label className="block text-xs font-bold text-slate-700 mb-1">
+                                เลขพร้อมเพย์ (เบอร์มือถือ / บัตรประชาชน / e-Wallet)
+                              </label>
+                              <input
+                                type="text"
+                                inputMode="numeric"
+                                value={qrPromptPayId}
+                                onChange={e => setQrPromptPayId(e.target.value)}
+                                placeholder="เช่น 081-234-5678 หรือเลข 13 หลัก"
+                                className="w-full px-3.5 py-2.5 bg-white border border-slate-300 rounded-xl text-xs font-mono font-semibold focus:outline-none focus:border-sky-500"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-xs font-bold text-slate-700 mb-1">
+                                จำนวนเงิน (บาท) <span className="font-normal text-slate-400">— ไม่บังคับ</span>
+                              </label>
+                              <input
+                                type="text"
+                                inputMode="decimal"
+                                value={qrPromptPayAmount}
+                                onChange={e => setQrPromptPayAmount(e.target.value)}
+                                placeholder="เว้นว่าง = ให้ผู้โอนกรอกเอง"
+                                className="w-full px-3.5 py-2.5 bg-white border border-slate-300 rounded-xl text-xs font-mono font-semibold focus:outline-none focus:border-sky-500"
+                              />
+                            </div>
+                          </div>
+                          <p className="text-[11px] text-slate-500 leading-relaxed">
+                            รองรับเบอร์มือถือ 10 หลัก (ขึ้นต้นด้วย 0), เลขประจำตัวผู้เสียภาษี/บัตรประชาชน 13 หลัก หรือ e-Wallet 15 หลัก สร้างรหัส EMVCo + CRC16 มาตรฐานธนาคารแห่งประเทศไทย (สแกนได้กับทุกแอปธนาคารไทย)
+                          </p>
+                        </div>
+                      )}
+
+                      {qrMode === 'wifi' && (
+                        <div className="text-left space-y-3 bg-slate-50 border border-slate-200/80 rounded-2xl p-4">
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                            <div>
+                              <label className="block text-xs font-bold text-slate-700 mb-1">ชื่อเครือข่าย Wi-Fi (SSID)</label>
+                              <input
+                                type="text"
+                                value={qrWifiSsid}
+                                onChange={e => setQrWifiSsid(e.target.value)}
+                                placeholder="เช่น Office_5G"
+                                className="w-full px-3.5 py-2.5 bg-white border border-slate-300 rounded-xl text-xs font-medium focus:outline-none focus:border-violet-500"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-xs font-bold text-slate-700 mb-1">ความปลอดภัย</label>
+                              <select
+                                value={qrWifiSecurity}
+                                onChange={e => setQrWifiSecurity(e.target.value as 'WPA' | 'WEP' | 'nopass')}
+                                className="w-full px-3.5 py-2.5 bg-white border border-slate-300 rounded-xl text-xs font-bold focus:outline-none focus:border-violet-500"
+                              >
+                                <option value="WPA">WPA / WPA2 / WPA3</option>
+                                <option value="WEP">WEP</option>
+                                <option value="nopass">ไม่มีรหัสผ่าน (Open)</option>
+                              </select>
+                            </div>
+                          </div>
+                          {qrWifiSecurity !== 'nopass' && (
+                            <div>
+                              <label className="block text-xs font-bold text-slate-700 mb-1">รหัสผ่าน Wi-Fi</label>
+                              <input
+                                type="text"
+                                value={qrWifiPassword}
+                                onChange={e => setQrWifiPassword(e.target.value)}
+                                placeholder="รหัสผ่านเครือข่าย"
+                                className="w-full px-3.5 py-2.5 bg-white border border-slate-300 rounded-xl text-xs font-mono focus:outline-none focus:border-violet-500"
+                              />
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {/* Export Buttons: PNG, SVG, PDF */}
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1">
                         <button
                           type="button"
                           onClick={handleGenerate}
-                          disabled={isProcessing}
-                          className="font-bold text-xs py-3 px-4 rounded-xl bg-violet-600 hover:bg-violet-700 text-white shadow-sm flex items-center justify-center gap-2 cursor-pointer"
+                          disabled={isProcessing || !qrResolved.payload}
+                          className="font-bold text-xs py-3 px-4 rounded-xl bg-violet-600 hover:bg-violet-700 disabled:opacity-50 disabled:cursor-not-allowed text-white shadow-sm flex items-center justify-center gap-2 cursor-pointer"
                         >
                           <Download size={15} />
-                          <span>ดาวน์โหลด SVG คมชัด 100%</span>
+                          <span>ดาวน์โหลด PNG</span>
                         </button>
                         <button
                           type="button"
+                          disabled={isProcessing || !qrResolved.payload}
                           onClick={async () => {
-                            const bytes = await generateQrVoucherPdf(qrInputText || 'https://qs-accounting.com');
-                            downloadBlob(new Blob([bytes as any], { type: 'application/pdf' }), 'qrcode_document.pdf');
+                            if (!qrResolved.payload) return;
+                            const qrUrl = await generateQrCodeSvg(qrResolved.payload);
+                            const svgStr = decodeURIComponent(qrUrl.replace('data:image/svg+xml;utf8,', ''));
+                            downloadBlob(new Blob([svgStr], { type: 'image/svg+xml' }), `${qrResolved.fileStem}.svg`);
                           }}
-                          className="font-bold text-xs py-3 px-4 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 flex items-center justify-center gap-2 cursor-pointer"
+                          className="font-bold text-xs py-3 px-4 rounded-xl bg-violet-50 hover:bg-violet-100 disabled:opacity-50 disabled:cursor-not-allowed text-violet-800 border border-violet-200 flex items-center justify-center gap-2 cursor-pointer"
+                        >
+                          <Download size={15} />
+                          <span>ดาวน์โหลด SVG</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isProcessing || !qrResolved.payload}
+                          onClick={async () => {
+                            if (!qrResolved.payload) return;
+                            const bytes = await generateQrVoucherPdf(
+                              qrResolved.payload,
+                              qrResolved.pdfHeading,
+                              qrResolved.pdfSubtitle
+                            );
+                            downloadBlob(new Blob([bytes as any], { type: 'application/pdf' }), `${qrResolved.fileStem}.pdf`);
+                          }}
+                          className="font-bold text-xs py-3 px-4 rounded-xl bg-slate-100 hover:bg-slate-200 disabled:opacity-50 disabled:cursor-not-allowed text-slate-700 border border-slate-300 flex items-center justify-center gap-2 cursor-pointer"
                         >
                           <FileText size={15} />
-                          <span>ส่งออกเป็น PDF (A4)</span>
+                          <span>ส่งออก PDF (A4)</span>
                         </button>
                       </div>
                     </div>
@@ -6475,18 +6777,84 @@ export default function PdfTools() {
               {activeTool === 'qr_generator' && (
                 <div className="space-y-4">
                   <div className="p-4 bg-amber-50 rounded-2xl border border-amber-200 text-xs text-amber-900 leading-relaxed">
-                    📱 <strong>สร้าง QR Code คมชัดสูง:</strong> สร้างคิวอาร์โค้ดสำหรับลิงก์เว็บไซต์ ข้อความ หรือระบบชำระเงิน
+                    📱 <strong>สร้าง QR Code คมชัดสูง:</strong> รองรับลิงก์เว็บไซต์, พร้อมเพย์มาตรฐาน Thai QR Payment (EMVCo + CRC16) และ Wi-Fi
                   </div>
                   <div>
-                    <label className="block text-xs font-bold text-slate-800 mb-1">ข้อความหรือ URL สำหรับ QR Code</label>
-                    <input
-                      type="text"
-                      value={qrInputText}
-                      onChange={(e) => setQrInputText(e.target.value)}
-                      placeholder="https://..."
-                      className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs"
-                    />
+                    <label className="block text-xs font-bold text-slate-800 mb-1.5">ประเภท QR Code</label>
+                    <select
+                      value={qrMode}
+                      onChange={e => setQrMode(e.target.value as 'text' | 'promptpay' | 'wifi')}
+                      className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs bg-white font-bold"
+                    >
+                      <option value="text">ลิงก์ / ข้อความทั่วไป</option>
+                      <option value="promptpay">พร้อมเพย์ (PromptPay ไทย)</option>
+                      <option value="wifi">เชื่อมต่อ Wi-Fi</option>
+                    </select>
                   </div>
+                  {qrMode === 'text' && (
+                    <div>
+                      <label className="block text-xs font-bold text-slate-800 mb-1">ข้อความหรือ URL สำหรับ QR Code</label>
+                      <input
+                        type="text"
+                        value={qrInputText}
+                        onChange={(e) => setQrInputText(e.target.value)}
+                        placeholder="https://..."
+                        className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs font-mono"
+                      />
+                    </div>
+                  )}
+                  {qrMode === 'promptpay' && (
+                    <div className="space-y-3">
+                      <div>
+                        <label className="block text-xs font-bold text-slate-800 mb-1">เลขพร้อมเพย์</label>
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          value={qrPromptPayId}
+                          onChange={e => setQrPromptPayId(e.target.value)}
+                          placeholder="081-234-5678 / เลข 13 หลัก"
+                          className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs font-mono"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-bold text-slate-800 mb-1">จำนวนเงิน (บาท)</label>
+                        <input
+                          type="text"
+                          inputMode="decimal"
+                          value={qrPromptPayAmount}
+                          onChange={e => setQrPromptPayAmount(e.target.value)}
+                          placeholder="เว้นว่าง = ไม่กำหนดยอด"
+                          className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs font-mono"
+                        />
+                      </div>
+                    </div>
+                  )}
+                  {qrMode === 'wifi' && (
+                    <div className="space-y-3">
+                      <div>
+                        <label className="block text-xs font-bold text-slate-800 mb-1">ชื่อ Wi-Fi (SSID)</label>
+                        <input
+                          type="text"
+                          value={qrWifiSsid}
+                          onChange={e => setQrWifiSsid(e.target.value)}
+                          placeholder="เช่น Office_5G"
+                          className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs"
+                        />
+                      </div>
+                      {qrWifiSecurity !== 'nopass' && (
+                        <div>
+                          <label className="block text-xs font-bold text-slate-800 mb-1">รหัสผ่าน Wi-Fi</label>
+                          <input
+                            type="text"
+                            value={qrWifiPassword}
+                            onChange={e => setQrWifiPassword(e.target.value)}
+                            placeholder="รหัสผ่าน"
+                            className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs font-mono"
+                          />
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               )}
 

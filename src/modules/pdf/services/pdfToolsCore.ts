@@ -3739,19 +3739,47 @@ export async function generateBarcodePdf(codeText: string, format: string = 'cod
   return await doc.save();
 }
 
+export function buildWifiQrPayload(
+  ssid: string,
+  password: string,
+  security: 'WPA' | 'WEP' | 'nopass' = 'WPA'
+): string | null {
+  const cleanSsid = (ssid || '').trim();
+  if (!cleanSsid) return null;
+  const esc = (s: string) => s.replace(/([\\;,:"])/g, '\\$1');
+  if (security === 'nopass') {
+    return `WIFI:T:nopass;S:${esc(cleanSsid)};;`;
+  }
+  return `WIFI:T:${security};S:${esc(cleanSsid)};P:${esc(password || '')};;`;
+}
+
 export async function generateQrCodeSvg(text: string): Promise<string> {
   const inputStr = (text || 'https://qs-accounting.com').trim();
   const svgStr = await QRCode.toString(inputStr, {
     type: 'svg',
     errorCorrectionLevel: 'M',
-    margin: 2,
-    width: 280,
-    color: { dark: '#0F172A', light: '#FFFFFF' },
+    margin: 4,
+    width: 320,
+    color: { dark: '#000000', light: '#FFFFFF' },
   });
   return `data:image/svg+xml;utf8,${encodeURIComponent(svgStr)}`;
 }
 
-export async function generateQrVoucherPdf(text: string, heading: string = 'QR Code Document'): Promise<Uint8Array> {
+export async function generateQrCodePng(text: string): Promise<string> {
+  const inputStr = (text || 'https://qs-accounting.com').trim();
+  return await QRCode.toDataURL(inputStr, {
+    errorCorrectionLevel: 'M',
+    margin: 4,
+    width: 1024,
+    color: { dark: '#000000', light: '#FFFFFF' },
+  });
+}
+
+export async function generateQrVoucherPdf(
+  text: string,
+  heading: string = 'QR Code Document',
+  subtitle?: string
+): Promise<Uint8Array> {
   const inputStr = (text || 'https://qs-accounting.com').trim();
   const doc = await PDFDocument.create();
   const font = await getDocumentFont(doc, false);
@@ -3759,21 +3787,22 @@ export async function generateQrVoucherPdf(text: string, heading: string = 'QR C
   const page = doc.addPage([595.28, 841.89]);
 
   safeDrawText(page, heading, { x: 50, y: 780, size: 18, font: bold, color: rgb(0.1, 0.2, 0.5) });
-  safeDrawText(page, `ลิงก์ / ข้อมูลปลายทาง: ${inputStr.slice(0, 75)}`, { x: 50, y: 754, size: 11, font, color: rgb(0.25, 0.25, 0.25) });
+  const subText = subtitle ?? `ลิงก์ / ข้อมูลปลายทาง: ${inputStr.slice(0, 75)}`;
+  safeDrawText(page, subText, { x: 50, y: 754, size: 11, font, color: rgb(0.25, 0.25, 0.25) });
 
   try {
     const pngDataUrl = await QRCode.toDataURL(inputStr, {
       errorCorrectionLevel: 'M',
-      margin: 2,
-      width: 512,
-      color: { dark: '#0F172A', light: '#FFFFFF' },
+      margin: 4,
+      width: 640,
+      color: { dark: '#000000', light: '#FFFFFF' },
     });
     const base64 = pngDataUrl.split(',')[1];
     const pngBytes = Uint8Array.from(atob(base64), c => c.charCodeAt(0));
     const embeddedQr = await doc.embedPng(pngBytes);
-    const dim = 240;
-    page.drawImage(embeddedQr, { x: (595.28 - dim) / 2, y: 470, width: dim, height: dim });
-    safeDrawText(page, 'สแกน QR Code ด้านบนด้วยกล้องมือถือหรือแอปสแกนมาตรฐานได้ทันที', { x: 130, y: 440, size: 11, font, color: rgb(0.35, 0.35, 0.35) });
+    const dim = 260;
+    page.drawImage(embeddedQr, { x: (595.28 - dim) / 2, y: 455, width: dim, height: dim });
+    safeDrawText(page, 'สแกน QR Code ด้านบนด้วยกล้องมือถือหรือแอปธนาคารได้ทันที', { x: 145, y: 425, size: 11, font, color: rgb(0.35, 0.35, 0.35) });
   } catch (err) {
     console.warn('[generateQrVoucherPdf] QR PNG embed failed:', err);
   }

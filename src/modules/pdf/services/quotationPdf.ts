@@ -110,10 +110,11 @@ export function buildPromptPayPayload(id: string, amountBaht?: number): string |
   const digits = (id || '').replace(/\D/g, '');
   let target: string;
   if (digits.length === 10 && digits.startsWith('0')) target = tlv('01', `0066${digits.slice(1)}`);
+  else if (digits.length === 11 && digits.startsWith('66')) target = tlv('01', `0066${digits.slice(2)}`);
   else if (digits.length === 13) target = tlv('02', digits);
   else if (digits.length === 15) target = tlv('03', digits);
   else return null;
-  const hasAmount = amountBaht !== undefined && amountBaht > 0;
+  const hasAmount = amountBaht !== undefined && Number.isFinite(amountBaht) && amountBaht > 0;
   let payload = tlv('00', '01') + tlv('01', hasAmount ? '12' : '11')
     + tlv('29', tlv('00', 'A000000677010111') + target)
     + tlv('58', 'TH') + tlv('53', '764')
