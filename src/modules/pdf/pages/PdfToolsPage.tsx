@@ -4,7 +4,7 @@ import Sortable from 'sortablejs';
 import {
   FileText, UploadCloud, Download, Plus, Trash2, ArrowUpDown, Check,
   RotateCw, RotateCcw, Image as ImageIcon, Stamp, Eraser,
-  ArrowLeft, ArrowRight, Hash, Lock, Unlock, Eye, EyeOff, KeyRound,
+  ArrowLeft, Hash, Lock, Unlock, Eye, EyeOff, KeyRound,
   FileImage, Minimize2, CheckCircle2, Archive, FileEdit, Search, Info,
   Layers, Scissors, RefreshCw, FolderOpen, X, Sliders, LayoutGrid, Star, Sparkles, ShieldCheck, ZoomIn,
   FileSpreadsheet, Wrench, AlertTriangle, GripHorizontal, GripVertical, Move,
@@ -3646,8 +3646,8 @@ export default function PdfTools() {
               className="flex-1 overflow-y-auto p-5 md:p-7 flex flex-col min-h-0"
             >
               {files.length === 0 && !isGeneratorTool ? (
-                /* BRIGHT & INVITING EMPTY STATE + QUICK RELATED TOOLS BAR */
-                <div className="flex-1 flex flex-col justify-between gap-5 min-h-0 max-w-4xl w-full mx-auto">
+                /* BRIGHT & INVITING EMPTY STATE */
+                <div className="flex-1 flex flex-col min-h-0 max-w-4xl w-full mx-auto">
                   <label
                     className={`group relative flex-1 min-h-[250px] flex flex-col items-center justify-center text-center bg-white rounded-3xl border-2 border-dashed transition-all duration-200 cursor-pointer p-8 shadow-xs ${
                       isDragging
@@ -3704,50 +3704,6 @@ export default function PdfTools() {
                       onChange={handleFileChange}
                     />
                   </label>
-
-                  {/* Bottom Quick-Switch Strip (Shows popular tools + button to open full 50+ Tool Bento Hub) */}
-                  <div className="bg-white rounded-2xl border border-slate-200/90 p-3.5 shadow-2xs shrink-0">
-                    <div className="flex items-center justify-between mb-2.5 px-1">
-                      <div className="flex items-center gap-1.5 text-xs font-extrabold text-slate-700">
-                        <Sparkles size={14} className="text-amber-500" aria-hidden="true" />
-                        <span>สลับเครื่องมือยอดนิยมด่วน</span>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => goToHub()}
-                        className="text-xs font-bold text-indigo-600 hover:text-indigo-700 flex items-center gap-1 cursor-pointer"
-                      >
-                        <span>เปิดคลังเครื่องมือทั้งหมด ({TOOL_CATALOG.length}+)</span>
-                        <ArrowRight size={13} aria-hidden="true" />
-                      </button>
-                    </div>
-
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                      {TOOL_CATALOG.filter(t => favoriteTools.includes(t.id) || t.category === currentToolMeta.category)
-                        .slice(0, 4)
-                        .map(tool => {
-                          const palette = THEME_PALETTES[tool.theme];
-                          const isCurrent = tool.id === activeTool;
-                          return (
-                            <button
-                              key={`quick_${tool.id}`}
-                              type="button"
-                              onClick={() => switchTool(tool.id)}
-                              className={`p-2.5 rounded-xl border text-left flex items-center gap-2.5 transition-all cursor-pointer ${
-                                isCurrent
-                                  ? `${palette.softBg} ${palette.border} font-bold`
-                                  : 'bg-slate-50/70 border-slate-200/70 hover:bg-white hover:border-slate-300'
-                              }`}
-                            >
-                              <ToolIcon toolId={tool.id} size={32} />
-                              <div className="min-w-0">
-                                <div className="text-[13px] font-bold text-slate-800 truncate">{tool.name}</div>
-                              </div>
-                            </button>
-                          );
-                        })}
-                    </div>
-                  </div>
                 </div>
               ) : isGeneratorTool ? (
                 /* INTERACTIVE GENERATOR WORKSPACES (Zero-Server / Live Creation) */
