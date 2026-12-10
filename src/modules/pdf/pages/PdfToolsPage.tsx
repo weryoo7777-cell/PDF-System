@@ -3365,9 +3365,9 @@ export default function PdfTools() {
                     onChange={e => setToolSearch(e.target.value)}
                     placeholder="ค้นหาเครื่องมือ (เช่น รวมไฟล์, ลายน้ำ, รหัสผ่าน)..."
                     aria-label="ค้นหาเครื่องมือในคลังทั้งหมด"
-                    className="w-full pl-10 pr-12 py-2.5 text-xs md:text-sm bg-white text-slate-900 rounded-xl border border-slate-200/90 shadow-sm placeholder:text-slate-400 focus:outline-none focus:border-indigo-400 focus:ring-4 focus:ring-indigo-500/10 transition-all"
+                    className="w-full pl-10 pr-9 py-2.5 text-xs md:text-sm bg-white text-slate-900 rounded-xl border border-slate-200/90 shadow-sm placeholder:text-slate-400 focus:outline-none focus:border-indigo-400 focus:ring-4 focus:ring-indigo-500/10 transition-all"
                   />
-                  {toolSearch ? (
+                  {toolSearch && (
                     <button
                       type="button"
                       onClick={() => setToolSearch('')}
@@ -3376,10 +3376,6 @@ export default function PdfTools() {
                     >
                       <X size={15} aria-hidden="true" />
                     </button>
-                  ) : (
-                    <kbd className="hidden sm:inline-flex items-center px-1.5 py-0.5 text-[10px] font-mono font-semibold text-slate-400 bg-slate-100 border border-slate-200/80 rounded-md absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none">
-                      ⌘K
-                    </kbd>
                   )}
                 </div>
               </div>
