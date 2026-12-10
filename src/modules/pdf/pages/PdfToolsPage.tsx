@@ -4063,39 +4063,15 @@ export default function PdfTools() {
                               </button>
                             </div>
                           )}
-                          <div className="flex flex-wrap items-center gap-2 pt-1 text-[11px]">
-                            <span className="text-slate-400">ลัดไปที่:</span>
-                            <button
-                              type="button"
-                              onClick={() => setQrInputText('https://qs-accounting.com')}
-                              className="px-2.5 py-1 rounded-md bg-slate-100 hover:bg-violet-100 text-slate-600 cursor-pointer"
-                            >
-                              เว็บไซต์บริษัท
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setQrMode('promptpay')}
-                              className="px-2.5 py-1 rounded-md bg-sky-50 hover:bg-sky-100 text-sky-700 font-semibold border border-sky-200/70 cursor-pointer"
-                            >
-                              สร้าง QR พร้อมเพย์จริง →
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setQrMode('wifi')}
-                              className="px-2.5 py-1 rounded-md bg-slate-100 hover:bg-violet-100 text-slate-600 cursor-pointer"
-                            >
-                              สร้าง QR Wi-Fi →
-                            </button>
-                          </div>
                         </div>
                       )}
 
                       {qrMode === 'promptpay' && (
                         <div className="text-left space-y-3 bg-sky-50/60 border border-sky-200/80 rounded-2xl p-4">
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
                             <div>
                               <label className="block text-xs font-bold text-slate-700 mb-1">
-                                เลขพร้อมเพย์ (เบอร์มือถือ / บัตรประชาชน / e-Wallet)
+                                เลขพร้อมเพย์
                               </label>
                               <input
                                 type="text"
@@ -4128,7 +4104,7 @@ export default function PdfTools() {
 
                       {qrMode === 'wifi' && (
                         <div className="text-left space-y-3 bg-slate-50 border border-slate-200/80 rounded-2xl p-4">
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
                             <div>
                               <label className="block text-xs font-bold text-slate-700 mb-1">ชื่อเครือข่าย Wi-Fi (SSID)</label>
                               <input
