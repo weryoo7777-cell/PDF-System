@@ -3469,48 +3469,70 @@ export default function PdfTools() {
               </div>
 
               {/* Category Filter Pills inside Hero */}
-              <div className="relative z-10 mt-6 pt-5 border-t border-slate-200/80 flex items-center gap-2 overflow-x-auto pb-1">
+              <div className="relative z-10 mt-6 pt-5 border-t border-slate-200/80 flex items-center flex-wrap gap-2.5 pb-1">
                 <button
                   type="button"
                   onClick={() => setHubCategory('all')}
-                  className={`px-4 py-1.5 rounded-full text-xs font-bold whitespace-nowrap transition-all cursor-pointer ${
+                  className={`font-heading px-5 py-2.5 rounded-full text-sm sm:text-[15px] font-semibold tracking-tight whitespace-nowrap flex items-center gap-2 transition-all duration-150 cursor-pointer ${
                     hubCategory === 'all'
-                      ? 'bg-[#1E3A8A] text-white shadow-sm'
-                      : 'bg-white/95 text-slate-700 border border-slate-200/90 hover:border-indigo-300 hover:text-indigo-700 shadow-sm'
+                      ? 'bg-gradient-to-r from-[#1E3A8A] to-indigo-700 text-white shadow-md shadow-indigo-900/20 ring-2 ring-indigo-500/20'
+                      : 'bg-white text-slate-800 border border-slate-200/90 shadow-sm hover:border-indigo-400 hover:text-indigo-700 hover:bg-indigo-50/50 hover:-translate-y-0.5 hover:shadow'
                   }`}
                 >
-                  ทั้งหมด
+                  <LayoutGrid size={15} className={hubCategory === 'all' ? 'text-sky-200' : 'text-indigo-500'} aria-hidden="true" />
+                  <span>ทั้งหมด</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => setHubCategory('favorites')}
-                  className={`px-4 py-1.5 rounded-full text-xs font-bold whitespace-nowrap flex items-center gap-1.5 transition-all cursor-pointer ${
+                  className={`font-heading px-5 py-2.5 rounded-full text-sm sm:text-[15px] font-semibold tracking-tight whitespace-nowrap flex items-center gap-2 transition-all duration-150 cursor-pointer ${
                     hubCategory === 'favorites'
-                      ? 'bg-[#1E3A8A] text-white shadow-sm'
-                      : 'bg-white/95 text-slate-700 border border-slate-200/90 hover:border-indigo-300 hover:text-indigo-700 shadow-sm'
+                      ? 'bg-gradient-to-r from-[#1E3A8A] to-indigo-700 text-white shadow-md shadow-indigo-900/20 ring-2 ring-indigo-500/20'
+                      : 'bg-white text-slate-800 border border-slate-200/90 shadow-sm hover:border-amber-400 hover:text-amber-700 hover:bg-amber-50/50 hover:-translate-y-0.5 hover:shadow'
                   }`}
                 >
                   <Star
-                    size={12}
-                    className={hubCategory === 'favorites' ? 'fill-amber-300 text-amber-300' : 'fill-slate-500 text-slate-500'}
+                    size={15}
+                    className={hubCategory === 'favorites' ? 'fill-amber-300 text-amber-300' : 'fill-amber-400 text-amber-400'}
                     aria-hidden="true"
                   />
                   <span>รายการโปรด</span>
                 </button>
-                {TOOL_CATEGORIES.map(cat => (
-                  <button
-                    key={cat.id}
-                    type="button"
-                    onClick={() => setHubCategory(cat.id)}
-                    className={`px-4 py-1.5 rounded-full text-xs font-bold whitespace-nowrap transition-all cursor-pointer ${
-                      hubCategory === cat.id
-                        ? 'bg-[#1E3A8A] text-white shadow-sm'
-                        : 'bg-white/95 text-slate-700 border border-slate-200/90 hover:border-indigo-300 hover:text-indigo-700 shadow-sm'
-                    }`}
-                  >
-                    {cat.label}
-                  </button>
-                ))}
+                {TOOL_CATEGORIES.map(cat => {
+                  const isActive = hubCategory === cat.id;
+                  const CatIcon =
+                    cat.id === 'pages' ? Layers
+                      : cat.id === 'convert' ? RefreshCw
+                      : cat.id === 'edit_sign' ? PenTool
+                      : cat.id === 'security' ? ShieldCheck
+                      : cat.id === 'business' ? Briefcase
+                      : FileSpreadsheet;
+                  const iconColor = isActive
+                    ? 'text-sky-200'
+                    : cat.id === 'pages' ? 'text-sky-500'
+                    : cat.id === 'convert' ? 'text-teal-500'
+                    : cat.id === 'edit_sign' ? 'text-violet-500'
+                    : cat.id === 'security' ? 'text-indigo-500'
+                    : cat.id === 'business' ? 'text-amber-500'
+                    : 'text-emerald-600';
+                  return (
+                    <button
+                      key={cat.id}
+                      type="button"
+                      onClick={() => setHubCategory(cat.id)}
+                      className={`font-heading px-5 py-2.5 rounded-full text-sm sm:text-[15px] font-semibold tracking-tight whitespace-nowrap flex items-center gap-2 transition-all duration-150 cursor-pointer ${
+                        isActive
+                          ? cat.id === 'excel'
+                            ? 'bg-gradient-to-r from-emerald-600 to-teal-600 text-white shadow-md shadow-emerald-700/20 ring-2 ring-emerald-500/20'
+                            : 'bg-gradient-to-r from-[#1E3A8A] to-indigo-700 text-white shadow-md shadow-indigo-900/20 ring-2 ring-indigo-500/20'
+                          : 'bg-white text-slate-800 border border-slate-200/90 shadow-sm hover:border-indigo-400 hover:text-indigo-700 hover:bg-indigo-50/50 hover:-translate-y-0.5 hover:shadow'
+                      }`}
+                    >
+                      <CatIcon size={15} className={iconColor} aria-hidden="true" />
+                      <span>{cat.label}</span>
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
