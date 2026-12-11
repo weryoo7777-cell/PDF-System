@@ -309,3 +309,26 @@ body.qs-sort-grabbing * {
 .pdf-merge-grid:not(.is-sorting) .pdf-add-card:hover {
   cursor: grab;
 }
+
+/* การ์ดหน้า PDF (โหมดรวมเป็นหน้า) — ลากขยับลำดับและย้ายการ์ดเพิ่มหน้าแบบเดียวกับโหมดรวมเป็นไฟล์ */
+.sortable-page-card.is-chosen,
+.organize-add-card.is-chosen {
+  border: 1.5px dashed #38bdf8 !important;
+}
+.sortable-page-card.is-placeholder,
+.organize-add-card.is-placeholder {
+  background: rgba(224, 242, 254, 0.45) !important;
+  border: 2px dashed #0284c7 !important;
+  box-shadow: none !important;
+}
+.sortable-page-card.is-placeholder > *,
+.organize-add-card.is-placeholder > * {
+  opacity: 0 !important;
+}
+.organize-grid-container.is-sorting .sortable-page-card,
+.organize-grid-container.is-sorting .organize-add-card {
+  cursor: grabbing !important;
+}
+.organize-grid-container:not(.is-sorting) .organize-add-card:hover {
+  cursor: grab;
+}

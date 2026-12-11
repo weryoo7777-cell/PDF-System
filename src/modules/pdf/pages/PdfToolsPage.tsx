@@ -1188,6 +1188,7 @@ export default function PdfTools() {
     loadedOrganizeFilesRef.current = [];
     setFiles([]);
     setMergeAddSlotIndex(null);
+    setOrganizeAddSlotIndex(null);
     setOrganizeDocPages([]);
     setOrganizeHistory({ past: [], present: [], future: [] });
     navigate('/');
@@ -1253,6 +1254,8 @@ export default function PdfTools() {
   const [fileRotations, setFileRotations] = useState<{ [fileIndex: number]: number }>({});
   // ตำแหน่งการ์ด "+ เพิ่มไฟล์ PDF" ในหน้ารวมไฟล์ (null = อยู่ท้ายสุดเสมอ, ตัวเลข = ตำแหน่งที่ผู้ใช้ลากไปวาง)
   const [mergeAddSlotIndex, setMergeAddSlotIndex] = useState<number | null>(null);
+  // ตำแหน่งการ์ด "+ แทรกหน้า" ในโหมดรวมเป็นหน้า (null = อยู่ท้ายสุดเสมอ, ตัวเลข = ตำแหน่งที่ผู้ใช้ลากไปวาง)
+  const [organizeAddSlotIndex, setOrganizeAddSlotIndex] = useState<number | null>(null);
   const [showToolSwitcher, setShowToolSwitcher] = useState(false);
 
   // Rotation State
@@ -1694,6 +1697,7 @@ export default function PdfTools() {
   const fileKeyMapRef = useRef(new WeakMap<File, string>());
   const fileKeySeqRef = useRef(0);
   const organizeGridRef = useRef<HTMLDivElement>(null);
+  const organizeJustDraggedRef = useRef(false);
   const imagesGridRef = useRef<HTMLDivElement>(null);
 
   /** สร้าง React key ที่ไม่ซ้ำกันแน่นอนแม้ผู้ใช้เพิ่มไฟล์ชื่อ/ขนาดเดียวกันหลายครั้ง */
@@ -1834,50 +1838,81 @@ export default function PdfTools() {
     };
   }, [isMergeFilesMode, hasMergeFiles]);
 
+  type OrganizeSlot = { kind: 'page'; pageIdx: number } | { kind: 'add' };
+
+  /** จัดลำดับใหม่ทั้งการ์ดหน้า PDF และการ์ดแทรกหน้าแบบขยับลำดับ (เช่น ลาก 4 มาไว้ 2 → 2 เลื่อนเป็น 3, 3 เลื่อนเป็น 4) */
+  const reorderOrganizeGrid = (oldIndex: number, newIndex: number) => {
+    const addIdx = getEffectiveMergeAddIndex(organizeDocPages.length, organizeAddSlotIndex);
+    const slots: OrganizeSlot[] = organizeDocPages.map((_, i) => ({ kind: 'page', pageIdx: i }));
+    slots.splice(addIdx, 0, { kind: 'add' });
+    if (oldIndex < 0 || oldIndex >= slots.length || newIndex < 0 || newIndex >= slots.length) return;
+    const [moved] = slots.splice(oldIndex, 1);
+    slots.splice(newIndex, 0, moved);
+
+    const nextAddIdx = slots.findIndex(s => s.kind === 'add');
+    const nextPageOrder = slots
+      .filter((s): s is { kind: 'page'; pageIdx: number } => s.kind === 'page')
+      .map(s => s.pageIdx);
+
+    setOrganizeAddSlotIndex(nextAddIdx === nextPageOrder.length ? null : nextAddIdx);
+    const orderChanged = nextPageOrder.some((oldPageIdx, newPageIdx) => oldPageIdx !== newPageIdx);
+    if (orderChanged) {
+      const reordered = nextPageOrder.map(idx => organizeDocPages[idx]).filter(Boolean);
+      if (reordered.length === organizeDocPages.length) {
+        setOrganizeDocPages(reordered);
+        setOrganizeHistory(h => pushHistory(h, reordered));
+      }
+    }
+  };
+
+  const reorderOrganizeGridRef = useRef(reorderOrganizeGrid);
+  reorderOrganizeGridRef.current = reorderOrganizeGrid;
+
+  const hasOrganizePages = organizeDocPages.length > 0;
   useEffect(() => {
-    if (!isMergePagesMode || !organizeGridRef.current) return;
-    const sortable = new Sortable(organizeGridRef.current, {
-      draggable: '.sortable-page-card',
-      animation: 260,
-      easing: 'cubic-bezier(0.2, 0, 0, 1)',
-      ghostClass: 'ilovepdf-page-ghost-slot',
-      chosenClass: 'ilovepdf-chosen-card',
-      dragClass: 'ilovepdf-dragging-card',
-      swapThreshold: 0.65,
-      invertSwap: true,
+    if (!isMergePagesMode || isInitializingOrganize || !hasOrganizePages || !organizeGridRef.current) return;
+    const grid = organizeGridRef.current;
+    // ใช้ forceFallback + คืน DOM ก่อนอัปเดต React เหมือนโหมดรวมเป็นไฟล์ เพื่อให้ขยับลำดับลื่นไหล (ไม่แทนที่กัน) และลากการ์ดเพิ่มหน้าได้ด้วย
+    const sortable = new Sortable(grid, {
+      draggable: '.pdf-organize-item',
+      forceFallback: true,
+      fallbackOnBody: true,
+      fallbackTolerance: 4,
+      animation: 220,
+      easing: 'cubic-bezier(0.25, 1, 0.5, 1)',
+      ghostClass: 'is-placeholder',
+      chosenClass: 'is-chosen',
+      dragClass: 'is-dragging',
+      fallbackClass: 'qs-sort-floating',
+      swapThreshold: 0.6,
+      delay: 150,
+      delayOnTouchOnly: true,
+      touchStartThreshold: 5,
       filter: 'button, a, input, [data-no-drag], .no-drag',
       preventOnFilter: false,
       onStart: () => {
-        organizeGridRef.current?.classList.add('is-dragging-active');
+        organizeJustDraggedRef.current = true;
+        grid.classList.add('is-sorting');
+        document.body.classList.add('qs-sort-grabbing');
       },
       onEnd: (evt) => {
-        organizeGridRef.current?.classList.remove('is-dragging-active');
-        const { oldIndex, newIndex } = evt;
-        if (oldIndex !== undefined && newIndex !== undefined && oldIndex !== newIndex) {
-          if (organizeGridRef.current) {
-            const pageCards = Array.from(
-              organizeGridRef.current.querySelectorAll('.sortable-page-card[data-page-id]')
-            );
-            const newOrderIds = pageCards
-              .map(el => el.getAttribute('data-page-id'))
-              .filter(Boolean) as string[];
-
-            if (newOrderIds.length === organizeDocPages.length) {
-              const idMap = new Map(organizeDocPages.map(p => [p.id, p]));
-              const reordered = newOrderIds.map(id => idMap.get(id)).filter(Boolean) as PageModel[];
-              if (reordered.length === organizeDocPages.length) {
-                setOrganizeDocPages(reordered);
-                setOrganizeHistory(h => pushHistory(h, reordered));
-                return;
-              }
-            }
-          }
-          moveOrganizePage(oldIndex, newIndex);
-        }
-      }
+        grid.classList.remove('is-sorting');
+        document.body.classList.remove('qs-sort-grabbing');
+        window.setTimeout(() => { organizeJustDraggedRef.current = false; }, 120);
+        const { item, from, oldIndex, newIndex } = evt;
+        if (oldIndex === undefined || newIndex === undefined || oldIndex === newIndex) return;
+        // คืน DOM ให้ React แล้วค่อยเปลี่ยนลำดับใน array (ป้องกัน DOM เพี้ยน/ซ้ำ)
+        from.removeChild(item);
+        from.insertBefore(item, from.children[oldIndex] ?? null);
+        reorderOrganizeGridRef.current(oldIndex, newIndex);
+      },
     });
-    return () => sortable.destroy();
-  }, [isMergePagesMode, organizeDocPages]);
+    return () => {
+      grid.classList.remove('is-sorting');
+      document.body.classList.remove('qs-sort-grabbing');
+      sortable.destroy();
+    };
+  }, [isMergePagesMode, isInitializingOrganize, hasOrganizePages]);
 
   useEffect(() => {
     if (activeTool !== 'img_to_pdf' || !imagesGridRef.current) return;
@@ -2024,6 +2059,7 @@ export default function PdfTools() {
       initOrganize();
     } else if (!isMergePagesMode || files.length === 0) {
       loadedOrganizeFilesRef.current = [];
+      setOrganizeAddSlotIndex(null);
       setOrganizeDocPages([]);
       setOrganizeHistory({ past: [], present: [], future: [] });
     }
@@ -2043,6 +2079,7 @@ export default function PdfTools() {
     loadedOrganizeFilesRef.current = [];
     setFiles([]);
     setMergeAddSlotIndex(null);
+    setOrganizeAddSlotIndex(null);
     setNumPages(null);
     setSelectedPages([]);
     setOrganizePages([]);
@@ -3242,13 +3279,18 @@ export default function PdfTools() {
   };
 
   const deleteOrganizePage = (pageId: string) => {
-    const targetPage = organizeDocPages.find(p => p.id === pageId);
+    const deletedIdx = organizeDocPages.findIndex(p => p.id === pageId);
+    const targetPage = deletedIdx >= 0 ? organizeDocPages[deletedIdx] : undefined;
     if (targetPage) {
       documentRegistry.releaseRef(targetPage.sourceDocumentId);
     }
     const updated = PageReducers.deletePage(organizeDocPages, pageId);
     setOrganizeDocPages(updated);
     setOrganizeHistory(h => pushHistory(h, updated));
+    if (organizeAddSlotIndex !== null && deletedIdx >= 0) {
+      const nextSlot = deletedIdx < organizeAddSlotIndex ? organizeAddSlotIndex - 1 : organizeAddSlotIndex;
+      setOrganizeAddSlotIndex(nextSlot >= updated.length ? null : Math.max(0, nextSlot));
+    }
   };
 
   const handleZoomOrganizePage = (pageItem: PageModel) => {
@@ -3305,9 +3347,14 @@ export default function PdfTools() {
     const newHist = pushHistory(organizeHistory, updated);
     setOrganizeDocPages(updated);
     setOrganizeHistory(newHist);
+    if (mode === 'insert' && newPages.length > 0 && organizeAddSlotIndex !== null && targetSlot <= organizeAddSlotIndex) {
+      const shifted = organizeAddSlotIndex + newPages.length;
+      setOrganizeAddSlotIndex(shifted >= updated.length ? null : shifted);
+    }
   };
 
   const resetOrganizePages = () => {
+    setOrganizeAddSlotIndex(null);
     if (organizeHistory.past.length > 0) {
       const original = organizeHistory.past[0];
       if (original && original.length > 0) {
@@ -3963,6 +4010,7 @@ export default function PdfTools() {
                       loadedOrganizeFilesRef.current = [];
                       setFiles([]);
                       setMergeAddSlotIndex(null);
+                      setOrganizeAddSlotIndex(null);
                       setOrganizeDocPages([]);
                       setOrganizeHistory({ past: [], present: [], future: [] });
                       setCompareFile2(null);
@@ -5071,176 +5119,203 @@ export default function PdfTools() {
                           ไม่พบหน้าเอกสาร กรุณาเลือกไฟล์ PDF หรือกดปุ่มแทรกหน้าใหม่
                         </div>
                       ) : (
-                        <div ref={organizeGridRef} className="organize-grid-container grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 gap-5 w-full">
-                          {organizeDocPages.map((pageItem, slotIndex) => (
-                            <div
-                              key={pageItem.id}
-                              data-page-id={pageItem.id}
-                              className="sortable-page-card group relative transition-all duration-200 bg-white rounded-2xl p-4 sm:p-5 flex flex-col items-center select-none border border-white hover:border-sky-300 shadow-[0_2px_12px_rgba(15,23,42,0.06)] hover:shadow-[0_8px_24px_rgba(14,165,233,0.18)] hover:-translate-y-0.5 cursor-grab active:cursor-grabbing"
-                            >
-                              {/* Header: Sequence Badge & Action Buttons */}
-                              <div className="w-full flex items-center justify-between mb-2.5">
-                                <div className="flex items-center gap-1.5">
-                                  <span
-                                    className="live-slot-badge inline-flex items-center justify-center font-mono font-extrabold text-xs px-2.5 py-0.5 rounded-lg bg-sky-600 text-white shadow-xs"
-                                    title={`ลำดับที่ ${slotIndex + 1} ในไฟล์ส่งออก`}
+                        (() => {
+                          const addIdx = getEffectiveMergeAddIndex(organizeDocPages.length, organizeAddSlotIndex);
+                          const slots: OrganizeSlot[] = organizeDocPages.map((_, idx) => ({ kind: 'page', pageIdx: idx }));
+                          slots.splice(addIdx, 0, { kind: 'add' });
+                          return (
+                            <div ref={organizeGridRef} className="organize-grid-container grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 gap-5 w-full">
+                              {slots.map((slot) => {
+                                if (slot.kind === 'add') {
+                                  return (
+                                    <div
+                                      key="__organize_add_card__"
+                                      role="button"
+                                      tabIndex={0}
+                                      onClick={() => {
+                                        if (organizeJustDraggedRef.current) return;
+                                        setInsertModalState({
+                                          isOpen: true,
+                                          mode: 'insert',
+                                          targetSlot: addIdx,
+                                        });
+                                      }}
+                                      onKeyDown={(e) => {
+                                        if (e.key === 'Enter' || e.key === ' ') {
+                                          e.preventDefault();
+                                          setInsertModalState({
+                                            isOpen: true,
+                                            mode: 'insert',
+                                            targetSlot: addIdx,
+                                          });
+                                        }
+                                      }}
+                                      className="pdf-organize-item organize-add-card group bg-white/60 hover:bg-white rounded-2xl p-5 border-2 border-dashed border-sky-300/80 hover:border-sky-500 transition-colors duration-200 flex flex-col items-center justify-center min-h-[276px] cursor-pointer select-none shadow-2xs hover:shadow-md"
+                                    >
+                                      <div className="w-14 h-14 rounded-2xl bg-sky-50 text-sky-600 border border-sky-200 flex items-center justify-center mb-3 group-hover:scale-105 transition-transform">
+                                        <Plus size={24} aria-hidden="true" />
+                                      </div>
+                                      <span className="text-xs font-extrabold text-slate-800">แทรกหน้าใหม่</span>
+                                      <span className="text-[11px] text-slate-400 mt-1 text-center">คลิกเพิ่ม หรือลากย้ายตำแหน่งได้</span>
+                                    </div>
+                                  );
+                                }
+                                const slotIndex = slot.pageIdx;
+                                const pageItem = organizeDocPages[slotIndex];
+                                return (
+                                  <div
+                                    key={pageItem.id}
+                                    data-page-id={pageItem.id}
+                                    className="pdf-organize-item sortable-page-card group relative transition-colors duration-200 bg-white rounded-2xl p-4 sm:p-5 flex flex-col items-center select-none border border-white hover:border-sky-300 shadow-[0_2px_12px_rgba(15,23,42,0.06)] hover:shadow-[0_8px_24px_rgba(14,165,233,0.18)] cursor-grab active:cursor-grabbing"
                                   >
-                                    <span className="hidden">#{slotIndex + 1}</span>
-                                  </span>
-                                  <span className="text-slate-400 group-hover:text-sky-600 transition-colors" title="ลากเพื่อย้ายตำแหน่ง">
-                                    <GripVertical size={14} />
-                                  </span>
-                                </div>
+                                    {/* Header: Sequence Badge & Action Buttons */}
+                                    <div className="w-full flex items-center justify-between mb-2.5">
+                                      <div className="flex items-center gap-1.5">
+                                        <span
+                                          className="live-slot-badge inline-flex items-center justify-center font-mono font-extrabold text-xs px-2.5 py-0.5 rounded-lg bg-sky-600 text-white shadow-xs"
+                                          title={`ลำดับที่ ${slotIndex + 1} ในไฟล์ส่งออก`}
+                                        >
+                                          <span className="hidden">#{slotIndex + 1}</span>
+                                        </span>
+                                        <span className="text-slate-400 group-hover:text-sky-600 transition-colors" title="ลากเพื่อย้ายตำแหน่ง">
+                                          <GripVertical size={14} />
+                                        </span>
+                                      </div>
 
-                                {/* Action Controls */}
-                                <div className="flex items-center gap-1 no-drag">
-                                  {/* Rotate 90 deg */}
-                                  <button
-                                    type="button"
-                                    onClick={e => {
-                                      e.stopPropagation();
-                                      rotateOrganizePage(pageItem.id, 90);
-                                    }}
-                                    title="หมุน 90° ตามเข็ม"
-                                    className="p-1 rounded-lg hover:bg-sky-50 text-slate-400 hover:text-sky-600 cursor-pointer"
-                                  >
-                                    <RotateCw size={13} />
-                                  </button>
+                                      {/* Action Controls */}
+                                      <div className="flex items-center gap-1 no-drag">
+                                        {/* Rotate 90 deg */}
+                                        <button
+                                          type="button"
+                                          onClick={e => {
+                                            e.stopPropagation();
+                                            rotateOrganizePage(pageItem.id, 90);
+                                          }}
+                                          title="หมุน 90° ตามเข็ม"
+                                          className="p-1 rounded-lg hover:bg-sky-50 text-slate-400 hover:text-sky-600 cursor-pointer"
+                                        >
+                                          <RotateCw size={13} />
+                                        </button>
 
-                                  {/* Zoom High-Res Preview */}
-                                  <button
-                                    type="button"
-                                    data-testid={`zoom-btn-${slotIndex}`}
-                                    onClick={e => {
-                                      e.stopPropagation();
-                                      handleZoomOrganizePage(pageItem);
-                                    }}
-                                    title="ดูภาพขยายหน้านี้"
-                                    aria-label={`ดูภาพขยายหน้านี้ ลำดับที่ ${slotIndex + 1}`}
-                                    className="p-1 rounded-lg bg-slate-100 hover:bg-sky-100 text-slate-600 hover:text-sky-700 transition-colors cursor-pointer"
-                                  >
-                                    <ZoomIn size={13} />
-                                  </button>
+                                        {/* Zoom High-Res Preview */}
+                                        <button
+                                          type="button"
+                                          data-testid={`zoom-btn-${slotIndex}`}
+                                          onClick={e => {
+                                            e.stopPropagation();
+                                            handleZoomOrganizePage(pageItem);
+                                          }}
+                                          title="ดูภาพขยายหน้านี้"
+                                          aria-label={`ดูภาพขยายหน้านี้ ลำดับที่ ${slotIndex + 1}`}
+                                          className="p-1 rounded-lg bg-slate-100 hover:bg-sky-100 text-slate-600 hover:text-sky-700 transition-colors cursor-pointer"
+                                        >
+                                          <ZoomIn size={13} />
+                                        </button>
 
-                                  {/* Insert After */}
-                                  <button
-                                    type="button"
-                                    onClick={e => {
-                                      e.stopPropagation();
-                                      setInsertModalState({
-                                        isOpen: true,
-                                        mode: 'insert',
-                                        targetSlot: slotIndex + 1,
-                                      });
-                                    }}
-                                    title="แทรกหน้าใหม่ต่อจากหน้านี้"
-                                    className="p-1 rounded-lg bg-slate-100 hover:bg-sky-100 text-slate-600 hover:text-sky-700 transition-colors cursor-pointer"
-                                  >
-                                    <Plus size={13} />
-                                  </button>
+                                        {/* Insert After */}
+                                        <button
+                                          type="button"
+                                          onClick={e => {
+                                            e.stopPropagation();
+                                            setInsertModalState({
+                                              isOpen: true,
+                                              mode: 'insert',
+                                              targetSlot: slotIndex + 1,
+                                            });
+                                          }}
+                                          title="แทรกหน้าใหม่ต่อจากหน้านี้"
+                                          className="p-1 rounded-lg bg-slate-100 hover:bg-sky-100 text-slate-600 hover:text-sky-700 transition-colors cursor-pointer"
+                                        >
+                                          <Plus size={13} />
+                                        </button>
 
-                                  {/* Replace */}
-                                  <button
-                                    type="button"
-                                    onClick={e => {
-                                      e.stopPropagation();
-                                      setInsertModalState({
-                                        isOpen: true,
-                                        mode: 'replace',
-                                        targetSlot: slotIndex,
-                                      });
-                                    }}
-                                    title="แทนที่หน้านี้ด้วยไฟล์ใหม่"
-                                    className="p-1 rounded-lg bg-slate-100 hover:bg-amber-100 text-slate-600 hover:text-amber-700 transition-colors cursor-pointer"
-                                  >
-                                    <RefreshCw size={13} />
-                                  </button>
+                                        {/* Replace */}
+                                        <button
+                                          type="button"
+                                          onClick={e => {
+                                            e.stopPropagation();
+                                            setInsertModalState({
+                                              isOpen: true,
+                                              mode: 'replace',
+                                              targetSlot: slotIndex,
+                                            });
+                                          }}
+                                          title="แทนที่หน้านี้ด้วยไฟล์ใหม่"
+                                          className="p-1 rounded-lg bg-slate-100 hover:bg-amber-100 text-slate-600 hover:text-amber-700 transition-colors cursor-pointer"
+                                        >
+                                          <RefreshCw size={13} />
+                                        </button>
 
-                                  {/* Delete */}
-                                  <button
-                                    type="button"
-                                    onClick={e => {
-                                      e.stopPropagation();
-                                      deleteOrganizePage(pageItem.id);
-                                    }}
-                                    title="ลบหน้านี้ออก"
-                                    className="p-1 rounded-lg bg-slate-100 hover:bg-rose-100 text-slate-400 hover:text-rose-600 transition-colors cursor-pointer"
-                                  >
-                                    <Trash2 size={13} />
-                                  </button>
-                                </div>
-                              </div>
+                                        {/* Delete */}
+                                        <button
+                                          type="button"
+                                          onClick={e => {
+                                            e.stopPropagation();
+                                            deleteOrganizePage(pageItem.id);
+                                          }}
+                                          title="ลบหน้านี้ออก"
+                                          className="p-1 rounded-lg bg-slate-100 hover:bg-rose-100 text-slate-400 hover:text-rose-600 transition-colors cursor-pointer"
+                                        >
+                                          <Trash2 size={13} />
+                                        </button>
+                                      </div>
+                                    </div>
 
-                              {/* Thumbnail Canvas / Image with Click-to-Zoom */}
-                              <div
-                                onClick={e => {
-                                  e.stopPropagation();
-                                  handleZoomOrganizePage(pageItem);
-                                }}
-                                title="คลิกเพื่อดูภาพขยาย"
-                                className="w-[140px] h-[196px] bg-white shadow-[0_2px_10px_rgba(0,0,0,0.10)] border border-slate-200/80 flex items-center justify-center overflow-hidden relative cursor-pointer shrink-0 rounded-sm group/thumb"
-                              >
-                                {pageItem.thumbnailUrl ? (
-                                  <img
-                                    src={pageItem.thumbnailUrl}
-                                    alt={pageItem.label}
-                                    className="w-full h-full object-contain pointer-events-none select-none"
-                                    style={{
-                                      transform: `rotate(${pageItem.rotationDelta}deg)`,
-                                      transition: 'transform 0.2s ease-out',
-                                    }}
-                                  />
-                                ) : (
-                                  <div className="flex flex-col items-center justify-center text-slate-400 gap-1 text-[11px] pointer-events-none">
-                                    <FileText size={24} />
-                                    <span>หน้า {pageItem.sourcePageIndex + 1}</span>
+                                    {/* Thumbnail Canvas / Image with Click-to-Zoom */}
+                                    <div
+                                      onClick={e => {
+                                        e.stopPropagation();
+                                        if (!organizeJustDraggedRef.current) handleZoomOrganizePage(pageItem);
+                                      }}
+                                      title="คลิกเพื่อดูภาพขยาย"
+                                      className="w-[140px] h-[196px] bg-white shadow-[0_2px_10px_rgba(0,0,0,0.10)] border border-slate-200/80 flex items-center justify-center overflow-hidden relative cursor-pointer shrink-0 rounded-sm group/thumb"
+                                    >
+                                      {pageItem.thumbnailUrl ? (
+                                        <img
+                                          src={pageItem.thumbnailUrl}
+                                          alt={pageItem.label}
+                                          className="w-full h-full object-contain pointer-events-none select-none"
+                                          style={{
+                                            transform: `rotate(${pageItem.rotationDelta}deg)`,
+                                            transition: 'transform 0.2s ease-out',
+                                          }}
+                                        />
+                                      ) : (
+                                        <div className="flex flex-col items-center justify-center text-slate-400 gap-1 text-[11px] pointer-events-none">
+                                          <FileText size={24} />
+                                          <span>หน้า {pageItem.sourcePageIndex + 1}</span>
+                                        </div>
+                                      )}
+
+                                      {/* Hover Zoom Overlay Badge */}
+                                      <div className="absolute inset-0 bg-slate-900/20 opacity-0 group-hover/thumb:opacity-100 flex items-center justify-center transition-opacity duration-150 pointer-events-none">
+                                        <div className="px-2.5 py-1.5 rounded-xl bg-white/95 text-sky-700 shadow-md backdrop-blur-xs flex items-center gap-1.5 font-bold text-xs">
+                                          <ZoomIn size={14} />
+                                          <span>ขยายดู</span>
+                                        </div>
+                                      </div>
+                                    </div>
+
+                                    {/* Footer / Description */}
+                                    <div className="mt-3 text-center w-full px-1">
+                                      <p className="text-xs font-bold text-sky-800">
+                                        ลำดับที่ #{slotIndex + 1}
+                                      </p>
+                                      <p className="text-[10px] font-medium text-slate-500 mt-0.5 truncate" title={pageItem.label}>
+                                        {pageItem.label}
+                                      </p>
+                                      {pageItem.type !== 'original' && (
+                                        <span className="inline-block mt-1 text-[9px] font-bold px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200">
+                                          {pageItem.type === 'inserted_image' ? 'ภาพแทรก' : 'PDF แทรก'}
+                                        </span>
+                                      )}
+                                    </div>
                                   </div>
-                                )}
-
-                                {/* Hover Zoom Overlay Badge */}
-                                <div className="absolute inset-0 bg-slate-900/20 opacity-0 group-hover/thumb:opacity-100 flex items-center justify-center transition-opacity duration-150 pointer-events-none">
-                                  <div className="px-2.5 py-1.5 rounded-xl bg-white/95 text-sky-700 shadow-md backdrop-blur-xs flex items-center gap-1.5 font-bold text-xs">
-                                    <ZoomIn size={14} />
-                                    <span>ขยายดู</span>
-                                  </div>
-                                </div>
-                              </div>
-
-                              {/* Footer / Description */}
-                              <div className="mt-3 text-center w-full px-1">
-                                <p className="text-xs font-bold text-sky-800">
-                                  ลำดับที่ #{slotIndex + 1}
-                                </p>
-                                <p className="text-[10px] font-medium text-slate-500 mt-0.5 truncate" title={pageItem.label}>
-                                  {pageItem.label}
-                                </p>
-                                {pageItem.type !== 'original' && (
-                                  <span className="inline-block mt-1 text-[9px] font-bold px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200">
-                                    {pageItem.type === 'inserted_image' ? 'ภาพแทรก' : 'PDF แทรก'}
-                                  </span>
-                                )}
-                              </div>
+                                );
+                              })}
                             </div>
-                          ))}
-
-                          {/* Add More Page Card at End */}
-                          <div
-                            onClick={() => {
-                              setInsertModalState({
-                                isOpen: true,
-                                mode: 'insert',
-                                targetSlot: organizeDocPages.length,
-                              });
-                            }}
-                            className="no-drag group bg-white/60 hover:bg-white rounded-2xl p-5 border-2 border-dashed border-sky-300/80 hover:border-sky-500 transition-all duration-200 flex flex-col items-center justify-center min-h-[276px] cursor-pointer shadow-2xs hover:shadow-md"
-                          >
-                            <div className="w-14 h-14 rounded-2xl bg-sky-50 text-sky-600 border border-sky-200 flex items-center justify-center mb-3 group-hover:scale-105 transition-transform">
-                              <Plus size={24} aria-hidden="true" />
-                            </div>
-                            <span className="text-xs font-extrabold text-slate-800">แทรกหน้าต่อท้าย</span>
-                            <span className="text-[11px] text-slate-400 mt-1 text-center">คลิกเพื่อเพิ่ม PDF หรือรูปภาพ</span>
-                          </div>
-                        </div>
+                          );
+                        })()
                       )}
                     </div>
                   )}
@@ -6349,27 +6424,6 @@ export default function PdfTools() {
                           </button>
                         </div>
                       </div>
-
-                      {/* Sequence Preview Badges */}
-                      {organizeDocPages.length > 0 && (
-                        <div className="pt-2 border-t border-slate-100 space-y-1.5">
-                          <span className="block font-bold text-slate-700 text-[11px]">สรุปลำดับหน้าปัจจุบัน</span>
-                          <div className="flex flex-wrap gap-1 max-h-40 overflow-y-auto p-2 bg-slate-50 rounded-xl border border-slate-200/60">
-                            {organizeDocPages.map((pageItem, idx) => (
-                              <span
-                                key={pageItem.id}
-                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white border border-slate-200 text-[10px] font-mono shadow-2xs"
-                              >
-                                <span className="font-bold text-sky-700">#{idx + 1}</span>
-                                <span className="text-slate-400">→</span>
-                                <span className="text-slate-700 truncate max-w-[90px]" title={pageItem.label}>
-                                  {pageItem.label}
-                                </span>
-                              </span>
-                            ))}
-                          </div>
-                        </div>
-                      )}
                     </div>
                   )}
                 </div>
