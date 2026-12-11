@@ -138,7 +138,7 @@ export function createDefaultQuotation(): QuotationFormValue {
     company: { ...DEFAULT_COMPANY },
     payment: { ...DEFAULT_PAYMENT },
     paymentTerms: DEFAULT_PAYMENT_TERMS,
-    customer: { name: '', company: '', companyPhone: '', address: '', taxId: '', phone: '' },
+    customer: { name: '', company: '', companyPhone: '', address: '', taxId: '', phone: '', email: '' },
     seller: { name: '', phone: '', email: '', line: '' },
     projectName: '',
     reference: '',
@@ -324,6 +324,7 @@ export default function QuotationForm({ value: v, onChange, onBuildPdf, onDownlo
             <Field label="เลขประจำตัวผู้เสียภาษี" className="sm:col-span-2"><input className={`${inputCls} font-mono`} value={v.customer.taxId || ''} onChange={e => setCustomer({ taxId: e.target.value })} /></Field>
             <Field label="ชื่อลูกค้า (ผู้ติดต่อ)"><input className={inputCls} value={v.customer.name} onChange={e => setCustomer({ name: e.target.value })} placeholder="เช่น คุณสมศรี" /></Field>
             <Field label="เบอร์โทรผู้ติดต่อ"><input className={inputCls} value={v.customer.phone || ''} onChange={e => setCustomer({ phone: e.target.value })} placeholder="เช่น 081-234-5678" /></Field>
+            <Field label="อีเมล" className="sm:col-span-2"><input type="email" className={inputCls} value={v.customer.email || ''} onChange={e => setCustomer({ email: e.target.value })} placeholder="เช่น customer@company.co.th" /></Field>
           </div>
         </Section>
         <Section title="ผู้ขาย / ผู้ทำใบเสนอราคา (ข้อมูลติดต่อ)">

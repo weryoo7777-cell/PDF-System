@@ -45,7 +45,7 @@ export interface QuotationData {
     taxId?: string;
     line?: string;
   };
-  customer: { name: string; company?: string; companyPhone?: string; address?: string; taxId?: string; phone?: string };
+  customer: { name: string; company?: string; companyPhone?: string; address?: string; taxId?: string; phone?: string; email?: string };
   seller?: { name?: string; phone?: string; email?: string; line?: string };
   projectName?: string;
   reference?: string;
@@ -361,11 +361,13 @@ export async function generateQuotationPdf(input: QuotationData | LegacyQuotatio
         q.customer.phone?.trim() ? `โทร ${q.customer.phone.trim()}` : '',
       ].filter(Boolean).join('  ')
       : (q.customer.phone?.trim() ? `โทร ${q.customer.phone.trim()}` : '');
+    const customerEmailLine = q.customer.email?.trim() ? `อีเมล ${q.customer.email.trim()}` : '';
     const body: { text: string; bold?: boolean; size: number }[] = [
       ...wrap(ctx, title, 11.5, cardW - pad * 2).map(t => ({ text: t, bold: true, size: 11.5 })),
       ...wrap(ctx, q.customer.address || '', 9.5, cardW - pad * 2).filter(Boolean).map(t => ({ text: t, size: 9.5 })),
       ...(companyMetaLine ? wrap(ctx, companyMetaLine, 9.5, cardW - pad * 2).map(t => ({ text: t, size: 9.5 })) : []),
       ...(contactPersonLine ? wrap(ctx, contactPersonLine, 9.5, cardW - pad * 2).map(t => ({ text: t, size: 9.5 })) : []),
+      ...(customerEmailLine ? wrap(ctx, customerEmailLine, 9.5, cardW - pad * 2).map(t => ({ text: t, size: 9.5 })) : []),
     ];
     const lineH = (s: number) => (s > 10 ? 16 : 13.5);
     const cardH = barH + pad + body.reduce((s, b) => s + lineH(b.size), 0) + 4;
