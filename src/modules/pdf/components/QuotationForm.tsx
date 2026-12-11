@@ -138,7 +138,7 @@ export function createDefaultQuotation(): QuotationFormValue {
     company: { ...DEFAULT_COMPANY },
     payment: { ...DEFAULT_PAYMENT },
     paymentTerms: DEFAULT_PAYMENT_TERMS,
-    customer: { name: '', company: '', address: '', taxId: '', phone: '' },
+    customer: { name: '', company: '', companyPhone: '', address: '', taxId: '', phone: '' },
     seller: { name: '', phone: '', email: '', line: '' },
     projectName: '',
     reference: '',
@@ -318,11 +318,12 @@ export default function QuotationForm({ value: v, onChange, onBuildPdf, onDownlo
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         <Section title="ข้อมูลลูกค้า">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-            <Field label="ชื่อลูกค้า (ผู้ติดต่อ)"><input className={inputCls} value={v.customer.name} onChange={e => setCustomer({ name: e.target.value })} /></Field>
-            <Field label="ชื่อบริษัท"><input className={inputCls} value={v.customer.company || ''} onChange={e => setCustomer({ company: e.target.value })} /></Field>
+            <Field label="ชื่อบริษัท"><input className={inputCls} value={v.customer.company || ''} onChange={e => setCustomer({ company: e.target.value })} placeholder="เช่น บริษัท ลูกค้า จำกัด" /></Field>
+            <Field label="เบอร์โทรบริษัท"><input className={inputCls} value={v.customer.companyPhone || ''} onChange={e => setCustomer({ companyPhone: e.target.value })} placeholder="เช่น 02-123-4567" /></Field>
             <Field label="ที่อยู่" className="sm:col-span-2"><textarea className={`${inputCls} resize-y`} rows={2} value={v.customer.address || ''} onChange={e => setCustomer({ address: e.target.value })} /></Field>
-            <Field label="เลขประจำตัวผู้เสียภาษี"><input className={`${inputCls} font-mono`} value={v.customer.taxId || ''} onChange={e => setCustomer({ taxId: e.target.value })} /></Field>
-            <Field label="เบอร์โทรศัพท์"><input className={inputCls} value={v.customer.phone || ''} onChange={e => setCustomer({ phone: e.target.value })} /></Field>
+            <Field label="เลขประจำตัวผู้เสียภาษี" className="sm:col-span-2"><input className={`${inputCls} font-mono`} value={v.customer.taxId || ''} onChange={e => setCustomer({ taxId: e.target.value })} /></Field>
+            <Field label="ชื่อลูกค้า (ผู้ติดต่อ)"><input className={inputCls} value={v.customer.name} onChange={e => setCustomer({ name: e.target.value })} placeholder="เช่น คุณสมศรี" /></Field>
+            <Field label="เบอร์โทรผู้ติดต่อ"><input className={inputCls} value={v.customer.phone || ''} onChange={e => setCustomer({ phone: e.target.value })} placeholder="เช่น 081-234-5678" /></Field>
           </div>
         </Section>
         <Section title="ผู้ขาย / ผู้ทำใบเสนอราคา (ข้อมูลติดต่อ)">

@@ -45,7 +45,7 @@ export interface QuotationData {
     taxId?: string;
     line?: string;
   };
-  customer: { name: string; company?: string; address?: string; taxId?: string; phone?: string };
+  customer: { name: string; company?: string; companyPhone?: string; address?: string; taxId?: string; phone?: string };
   seller?: { name?: string; phone?: string; email?: string; line?: string };
   projectName?: string;
   reference?: string;
@@ -349,16 +349,23 @@ export async function generateQuotationPdf(input: QuotationData | LegacyQuotatio
     const top = startY - 14;
     // ---- การ์ดลูกค้า ----
     const cardX = ML, cardW = 296, pad = 9, barH = 22;
-    const title = q.customer.company || q.customer.name || '-';
-    const contactLine = [
-      q.customer.taxId ? `เลขผู้เสียภาษี ${q.customer.taxId}` : '',
-      q.customer.phone ? `โทร ${q.customer.phone}` : '',
+    const hasCompany = Boolean(q.customer.company?.trim());
+    const title = q.customer.company?.trim() || q.customer.name?.trim() || '-';
+    const companyMetaLine = [
+      q.customer.taxId?.trim() ? `เลขผู้เสียภาษี ${q.customer.taxId.trim()}` : '',
+      q.customer.companyPhone?.trim() ? `โทร ${q.customer.companyPhone.trim()}` : '',
     ].filter(Boolean).join('  ');
+    const contactPersonLine = hasCompany
+      ? [
+        q.customer.name?.trim() ? `ติดต่อ ${q.customer.name.trim()}` : '',
+        q.customer.phone?.trim() ? `โทร ${q.customer.phone.trim()}` : '',
+      ].filter(Boolean).join('  ')
+      : (q.customer.phone?.trim() ? `โทร ${q.customer.phone.trim()}` : '');
     const body: { text: string; bold?: boolean; size: number }[] = [
       ...wrap(ctx, title, 11.5, cardW - pad * 2).map(t => ({ text: t, bold: true, size: 11.5 })),
       ...wrap(ctx, q.customer.address || '', 9.5, cardW - pad * 2).filter(Boolean).map(t => ({ text: t, size: 9.5 })),
-      ...(contactLine ? wrap(ctx, contactLine, 9.5, cardW - pad * 2).map(t => ({ text: t, size: 9.5 })) : []),
-      ...(q.customer.company && q.customer.name ? [{ text: `ติดต่อ ${q.customer.name}`, size: 9.5 }] : []),
+      ...(companyMetaLine ? wrap(ctx, companyMetaLine, 9.5, cardW - pad * 2).map(t => ({ text: t, size: 9.5 })) : []),
+      ...(contactPersonLine ? wrap(ctx, contactPersonLine, 9.5, cardW - pad * 2).map(t => ({ text: t, size: 9.5 })) : []),
     ];
     const lineH = (s: number) => (s > 10 ? 16 : 13.5);
     const cardH = barH + pad + body.reduce((s, b) => s + lineH(b.size), 0) + 4;
@@ -465,18 +472,28 @@ export async function generateQuotationPdf(input: QuotationData | LegacyQuotatio
     const dateY = nameY - 18;       // วันที่
     const dotted = (x1: number, x2: number, yy: number) =>
       page.drawLine({ start: { x: x1, y: yy }, end: { x: x2, y: yy }, thickness: 0.6, color: C.muted, dashArray: [1.2, 1.6] });
-    // ผู้สั่งซื้อ (ซ้าย)
+    // ชื่อในวงเล็บใต้เส้นลายเซ็น — ถ้าว่างให้เว้นวงเล็บห่างกันไว้สำหรับเขียนชื่อเอง (ไม่มีจุด)
+    const drawSignatureName = (cx: number, name?: string) => {
+      const trimmed = (name || '').trim();
+      if (trimmed) {
+        draw(page, ctx, `(${trimmed})`, cx, nameY, 9.5, { align: 'center' });
+      } else {
+        draw(page, ctx, '(', cx - 56, nameY, 9.5, { align: 'left' });
+        draw(page, ctx, ')', cx + 56, nameY, 9.5, { align: 'right' });
+      }
+    };
+    // ผู้สั่งซื้อ (ซ้าย) — เว้นว่างให้ลูกค้าเขียนชื่อผู้สั่งซื้อเองเสมอ
     const lx = 165;
     draw(page, ctx, 'ผู้สั่งซื้อสินค้า', lx, labelY, 9.5, { align: 'center', bold: true, color: C.navy });
     dotted(lx - 70, lx + 70, lineY);
-    draw(page, ctx, `(${q.customer.name || '                    '})`, lx, nameY, 9.5, { align: 'center' });
+    drawSignatureName(lx);
     draw(page, ctx, 'วันที่', lx - 70, dateY, 9.5);
     dotted(lx - 48, lx + 70, dateY);
-    // ผู้อนุมัติ (ขวา)
+    // ผู้อนุมัติ (ขวา) — แสดงเฉพาะเมื่อกรอกชื่อผู้อนุมัติ ถ้าว่างให้เว้นวงเล็บว่าง (ไม่ดึงชื่อผู้เสนอราคามาแทน)
     const rx = 455;
     draw(page, ctx, 'ผู้อนุมัติ', rx, labelY, 9.5, { align: 'center', bold: true, color: C.navy });
     dotted(rx - 70, rx + 70, lineY);
-    draw(page, ctx, `(${q.approverName || q.seller?.name || '                    '})`, rx, nameY, 9.5, { align: 'center' });
+    drawSignatureName(rx, q.approverName);
     draw(page, ctx, `วันที่ ${formatThaiShortDate(q.date)}`, rx, dateY, 9.5, { align: 'center' });
 
     // หมายเหตุ (ต่อจากช่องทางชำระเงิน)
