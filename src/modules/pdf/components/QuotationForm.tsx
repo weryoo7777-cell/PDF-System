@@ -139,7 +139,7 @@ export function createDefaultQuotation(): QuotationFormValue {
     payment: { ...DEFAULT_PAYMENT },
     paymentTerms: DEFAULT_PAYMENT_TERMS,
     customer: { name: '', company: '', address: '', taxId: '', phone: '' },
-    seller: { name: '', phone: '' },
+    seller: { name: '', phone: '', email: '', line: '' },
     projectName: '',
     reference: '',
     items: [emptyItem()],
@@ -325,11 +325,13 @@ export default function QuotationForm({ value: v, onChange, onBuildPdf, onDownlo
             <Field label="เบอร์โทรศัพท์"><input className={inputCls} value={v.customer.phone || ''} onChange={e => setCustomer({ phone: e.target.value })} /></Field>
           </div>
         </Section>
-        <Section title="ผู้ขาย / ผู้ติดต่อ">
+        <Section title="ผู้ขาย / ผู้ทำใบเสนอราคา (ข้อมูลติดต่อ)">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-            <Field label="ชื่อผู้ขาย"><input className={inputCls} value={v.seller?.name || ''} onChange={e => setSeller({ name: e.target.value })} /></Field>
-            <Field label="เบอร์ติดต่อ"><input className={inputCls} value={v.seller?.phone || ''} onChange={e => setSeller({ phone: e.target.value })} /></Field>
-            <Field label="เลขที่อ้างอิง"><input className={inputCls} value={v.reference || ''} onChange={e => set({ reference: e.target.value })} placeholder={v.quoteNo} /></Field>
+            <Field label="ชื่อผู้ขาย / ผู้ทำใบเสนอราคา"><input className={inputCls} value={v.seller?.name || ''} onChange={e => setSeller({ name: e.target.value })} placeholder="เช่น นายสมชาย ใจดี" /></Field>
+            <Field label="เบอร์ติดต่อ"><input className={inputCls} value={v.seller?.phone || ''} onChange={e => setSeller({ phone: e.target.value })} placeholder="เช่น 081-234-5678" /></Field>
+            <Field label="อีเมล"><input className={inputCls} value={v.seller?.email || ''} onChange={e => setSeller({ email: e.target.value })} placeholder="เช่น sales@company.co.th" /></Field>
+            <Field label="LINE ID"><input className={inputCls} value={v.seller?.line || ''} onChange={e => setSeller({ line: e.target.value })} placeholder="เช่น @sales_qs" /></Field>
+            <Field label="เลขที่อ้างอิง" className="sm:col-span-2"><input className={inputCls} value={v.reference || ''} onChange={e => set({ reference: e.target.value })} placeholder={v.quoteNo} /></Field>
           </div>
         </Section>
       </div>

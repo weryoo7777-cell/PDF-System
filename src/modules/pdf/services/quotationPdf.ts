@@ -4,7 +4,7 @@
  * ส่วนของเอกสาร: หัว (โลโก้ + ข้อมูลบริษัท | ต้นฉบับ/ใบเสนอราคา/เลขที่) → ข้อมูลลูกค้า | ผู้ขาย/วันที่
  * → ตารางรายการ (ชื่อ + รายละเอียดหลายบรรทัด, จำนวน, หน่วย, ราคา/หน่วย, ส่วนลด, ยอดรวม)
  * → ช่องทางชำระเงิน (QR พร้อมเพย์) | สรุปยอด → หมายเหตุ → ลายเซ็นผู้สั่งซื้อ/ผู้อนุมัติ → เลขหน้า
- * รายการยาวเกินหน้าจะขึ้นหน้าใหม่ (หัวตารางซ้ำ) ส่วนสรุป/ลายเซ็นอยู่ท้ายหน้าสุดท้าย
+ * รายการยาวเกินหน้าจะขึ้นหน้าใหม่ (ยึดหัวเอกสาร + ข้อมูลลูกค้า/ผู้ขาย + หัวตาราง ซ้ำทุกหน้า) ส่วนสรุป/ลายเซ็นอยู่ท้ายหน้าสุดท้าย
  * เงินคำนวณเป็นสตางค์ (จำนวนเต็ม) ทั้งหมด
  */
 import {
@@ -46,7 +46,7 @@ export interface QuotationData {
     line?: string;
   };
   customer: { name: string; company?: string; address?: string; taxId?: string; phone?: string };
-  seller?: { name?: string; phone?: string };
+  seller?: { name?: string; phone?: string; email?: string; line?: string };
   projectName?: string;
   reference?: string;
   /** เงื่อนไขชำระ เช่น "โอนชำระก่อนส่งสินค้า" */
@@ -305,7 +305,7 @@ export async function generateQuotationPdf(input: QuotationData | LegacyQuotatio
   const pages: PDFPage[] = [];
   const newPage = () => { const p = doc.addPage([PAGE_W, PAGE_H]); pages.push(p); return p; };
 
-  // ---------------- หัวเอกสาร (หน้าแรกเต็ม / หน้าถัดไปย่อ) ----------------
+  // ---------------- หัวเอกสาร (ยึดแสดงเต็มรูปแบบทุกหน้า) ----------------
   /**
    * หัวเอกสาร: โลโก้ + ชื่อบริษัทตัวใหญ่ + ที่อยู่ / เลขผู้เสียภาษี / ติดต่อ | "ใบเสนอราคา" ตัวใหญ่ + "ต้นฉบับ" ใต้
    * ปิดด้วยเส้นหนาสีหลักเต็มความกว้าง
@@ -339,25 +339,16 @@ export async function generateQuotationPdf(input: QuotationData | LegacyQuotatio
     page.drawRectangle({ x: ML, y: bottom - 1.25, width: MR - ML, height: 2.5, color: C.primary });
     return bottom - 1.25;
   };
-  const drawContinuationHeader = (page: PDFPage): number => {
-    const top = PAGE_H - 40;
-    if (logo) drawImageFit(page, logo, ML, top - 30, 30, 30);
-    draw(page, ctx, q.company.name, logo ? ML + 38 : ML, top - 18, 11, { bold: true, color: C.navy });
-    draw(page, ctx, `ใบเสนอราคา ${q.quoteNo || ''} (ต่อ)`, MR, top - 18, 12, { align: 'right', bold: true, color: C.primary });
-    const bottom = top - 42;
-    page.drawLine({ start: { x: ML, y: bottom }, end: { x: MR, y: bottom }, thickness: 0.8, color: C.line });
-    return bottom;
-  };
 
   // ---------------- ข้อมูลลูกค้า | ผู้ขาย ----------------
   /**
    * ซ้าย: การ์ด "ลูกค้า" (กรอบมุมโค้ง หัวการ์ดพื้นสีอ่อน) — ชื่อบริษัท/ลูกค้าตัวหนา, ที่อยู่, เลขผู้เสียภาษี + โทร, ผู้ติดต่อ
-   * ขวา: ตารางป้าย/ค่า (ช่องป้ายพื้นสีอ่อน) — วันที่, ยืนราคาถึง, เงื่อนไขชำระ, ผู้ติดต่อ, เลขที่อ้างอิง (เลขที่ใบเสนอราคาอยู่ที่หัวเอกสาร)
+   * ขวา: ตารางป้าย/ค่า (ช่องป้ายพื้นสีอ่อน) — วันที่, ยืนราคาถึง, เงื่อนไขชำระ, ผู้เสนอราคา, ข้อมูลติดต่อผู้ขาย, เลขที่อ้างอิง
    */
   const drawParties = (page: PDFPage, startY: number): number => {
     const top = startY - 14;
     // ---- การ์ดลูกค้า ----
-    const cardX = ML, cardW = 315, pad = 9, barH = 22;
+    const cardX = ML, cardW = 296, pad = 9, barH = 22;
     const title = q.customer.company || q.customer.name || '-';
     const contactLine = [
       q.customer.taxId ? `เลขผู้เสียภาษี ${q.customer.taxId}` : '',
@@ -373,16 +364,27 @@ export async function generateQuotationPdf(input: QuotationData | LegacyQuotatio
     const cardH = barH + pad + body.reduce((s, b) => s + lineH(b.size), 0) + 4;
 
     // ---- ตารางขวา ----
-    const tX = 360, tW = MR - tX, labelW = 88, rowH = 21;
-    const sellerContact = [q.seller?.name, q.seller?.phone].filter(Boolean).join(' ');
-    const rows: [string, string, boolean][] = [
-      ['วันที่', formatThaiShortDate(q.date) || '-', false],
-      ['ยืนราคาถึง', formatThaiShortDate(q.dueDate) || '-', false],
-      ...(q.paymentTerms ? [['เงื่อนไขชำระ', q.paymentTerms, false] as [string, string, boolean]] : []),
-      ['ผู้ติดต่อ', sellerContact || '-', false],
-      ...(q.reference && q.reference !== q.quoteNo ? [['เลขที่อ้างอิง', q.reference, false] as [string, string, boolean]] : []),
+    const tX = 345, tW = MR - tX, labelW = 74, valW = tW - labelW - 12, lineStep = 13;
+    const sellerContacts = [
+      q.seller?.phone?.trim() ? `โทร ${q.seller.phone.trim()}` : '',
+      q.seller?.email?.trim() ? `อีเมล ${q.seller.email.trim()}` : '',
+      q.seller?.line?.trim() ? `LINE: ${q.seller.line.trim()}` : '',
+    ].filter(Boolean);
+    const rawRows: [string, string[]][] = [
+      ['วันที่', [formatThaiShortDate(q.date) || '-']],
+      ['ยืนราคาถึง', [formatThaiShortDate(q.dueDate) || '-']],
+      ...(q.paymentTerms ? [['เงื่อนไขชำระ', [q.paymentTerms]] as [string, string[]]] : []),
+      ['ผู้เสนอราคา', [q.seller?.name?.trim() || '-']],
+      ['ติดต่อผู้ขาย', sellerContacts.length ? sellerContacts : ['-']],
+      ...(q.reference && q.reference !== q.quoteNo ? [['เลขที่อ้างอิง', [q.reference]] as [string, string[]]] : []),
     ];
-    const tableH = rows.length * rowH;
+    const wrappedRows = rawRows.map(([label, values]) => {
+      const lines = values.flatMap(v => wrap(ctx, v, 9.5, valW)).filter((l, idx, arr) => l !== '' || arr.length === 1);
+      const safeLines = lines.length ? lines : ['-'];
+      const h = Math.max(20, safeLines.length * lineStep + 7);
+      return { label, lines: safeLines, h };
+    });
+    const tableH = wrappedRows.reduce((s, r) => s + r.h, 0);
 
     // การ์ด
     roundRect(page, cardX, top, cardW, cardH, 6, { fill: C.white, border: C.cardBorder });
@@ -391,23 +393,27 @@ export async function generateQuotationPdf(input: QuotationData | LegacyQuotatio
     draw(page, ctx, 'ลูกค้า', cardX + pad, top - barH + 7, 9.5, { bold: true, color: C.navy });
     let yy = top - barH - pad - 8;
     for (const b of body) {
-      draw(page, ctx, b.text, cardX + pad, yy, b.size, { bold: b.bold, color: b.bold ? C.text : C.text });
+      draw(page, ctx, b.text, cardX + pad, yy, b.size, { bold: b.bold, color: C.text });
       yy -= lineH(b.size);
     }
 
-    // ตาราง
-    rows.forEach(([label, value, strong], k) => {
-      const ry = top - k * rowH;
-      page.drawRectangle({ x: tX, y: ry - rowH, width: labelW, height: rowH, color: C.tint });
+    // ตาราง (รองรับตัดหลายบรรทัด ไม่ตัดข้อมูลติดต่อผู้ขายทิ้ง)
+    let ry = top;
+    wrappedRows.forEach((row, k) => {
+      page.drawRectangle({ x: tX, y: ry - row.h, width: labelW, height: row.h, color: C.tint });
       if (k > 0) page.drawLine({ start: { x: tX, y: ry }, end: { x: tX + tW, y: ry }, thickness: 0.5, color: C.line });
-      draw(page, ctx, label, tX + 8, ry - rowH + 7, 9.5, { bold: true, color: C.navy });
-      const v = wrap(ctx, value, strong ? 12 : 9.5, tW - labelW - 12)[0] ?? '';
-      draw(page, ctx, v, MR - 4, ry - rowH + (strong ? 6 : 7), strong ? 12 : 9.5, { align: 'right', bold: strong, color: C.text });
+      draw(page, ctx, row.label, tX + 8, ry - 13.5, 9.5, { bold: true, color: C.navy });
+      row.lines.forEach((line, li) => {
+        draw(page, ctx, line, MR - 4, ry - 13.5 - li * lineStep, 9.5, { align: 'right', color: C.text });
+      });
+      ry -= row.h;
     });
     page.drawLine({ start: { x: tX, y: top - tableH }, end: { x: tX + tW, y: top - tableH }, thickness: 0.5, color: C.line });
 
     return top - Math.max(cardH, tableH) - 6;
   };
+  /** ยึดหัวเอกสารเต็มรูปแบบ (โลโก้/บริษัท/เลขที่ + การ์ดลูกค้า + ตารางวันที่/ผู้เสนอราคา/ติดต่อผู้ขาย) ใช้ซ้ำทุกหน้า */
+  const drawPageHeader = (page: PDFPage): number => drawParties(page, drawFullHeader(page));
 
   // ---------------- ตาราง ----------------
   const drawTableHeader = (page: PDFPage, y: number): number => {
@@ -519,26 +525,28 @@ export async function generateQuotationPdf(input: QuotationData | LegacyQuotatio
     });
   };
 
-  // ---------------- จัดหน้า ----------------
+  // ---------------- จัดหน้า (ยึดหัวเอกสาร + ข้อมูลลูกค้า/ผู้ขาย ไว้ทุกหน้า) ----------------
   let page = newPage();
-  let y = drawParties(page, drawFullHeader(page));
-  y = drawTableHeader(page, y - 6);
+  let y = drawTableHeader(page, drawPageHeader(page) - 6);
+  let itemsOnPage = 0;
   for (const b of itemBlocks) {
-    if (y - b.height < BOTTOM_LIMIT) {
+    if (itemsOnPage > 0 && y - b.height < BOTTOM_LIMIT) {
       page = newPage();
-      y = drawTableHeader(page, drawContinuationHeader(page) - 12);
+      y = drawTableHeader(page, drawPageHeader(page) - 6);
+      itemsOnPage = 0;
     }
     y = drawItem(page, y, b);
+    itemsOnPage++;
   }
   if (!itemBlocks.length) y -= 20;
   // เส้นปิดตาราง
   page.drawLine({ start: { x: ML, y: y - 2 }, end: { x: MR, y: y - 2 }, thickness: 0.6, color: C.sky });
-  // ช่องทางชำระเงิน + หมายเหตุ ต่อจากตาราง และต้องเหลือที่ให้ลายเซ็นล่างหน้า — ไม่พอ → ขึ้นหน้าใหม่
+  // ช่องทางชำระเงิน + หมายเหตุ ต่อจากตาราง และต้องเหลือที่ให้ลายเซ็นล่างหน้า — ไม่พอ → ขึ้นหน้าใหม่พร้อมหัวเอกสาร
   let payTop = y - 2;
   let afterTable = true;
   if (payTop - PAY_H - NOTES_H < FOOTER_BOTTOM + SIGN_H) {
     page = newPage();
-    payTop = drawContinuationHeader(page) - 10;
+    payTop = drawPageHeader(page) - 10;
     afterTable = false;
   }
   drawFooterBlock(page, payTop, afterTable);
