@@ -239,34 +239,17 @@ const TOOL_CATALOG: ToolMeta[] = [
     category: 'pages',
     theme: 'sky',
     name: 'รวมไฟล์ PDF',
-    enName: 'Merge PDF',
-    title: 'นำไฟล์ PDF หลายไฟล์มารวมเป็นเอกสารเดียวตามลำดับที่เลือก',
-    description: 'รวมไฟล์ PDF หลายไฟล์เป็นไฟล์เดียว ลากสลับลำดับได้ตามต้องการ',
-    uploadLabel: 'เลือกไฟล์ PDF ที่ต้องการนำมารวมกัน (เลือกได้หลายไฟล์)',
-    uploadSubtext: 'รองรับไฟล์ PDF หลายไฟล์พร้อมกัน • ลากสลับตำแหน่งได้อิสระ',
-    badge: 'รวมเร็วในเครื่อง',
+    enName: 'Merge & Organize PDF',
+    title: 'รวมไฟล์ PDF และจัดเรียงหน้าเอกสารได้ทั้งแบบรายไฟล์หรือรายหน้า',
+    description: 'รวมไฟล์ PDF หลายไฟล์เป็นไฟล์เดียว หรือจัดเรียง สลับ ลบ หมุน และแทรกแต่ละหน้าได้อิสระ',
+    uploadLabel: 'เลือกไฟล์ PDF ที่ต้องการนำมารวมหรือจัดเรียง (เลือกได้หลายไฟล์)',
+    uploadSubtext: 'รองรับไฟล์ PDF หลายไฟล์พร้อมกัน • เลือกโหมดรวมเป็นไฟล์ หรือรวมเป็นหน้าได้ที่แท็บขวา',
+    badge: 'รวมไฟล์ / เรียงหน้า',
     icon: Layers,
     multiFile: true,
     
-    step2Label: 'จัดลำดับและรวมไฟล์',
+    step2Label: 'เลือกโหมดและจัดการเอกสาร',
     ctaLabel: 'รวมไฟล์และดาวน์โหลด PDF',
-  },
-  {
-    id: 'organize',
-    category: 'pages',
-    theme: 'sky',
-    name: 'จัดเรียง PDF',
-    enName: 'Organize PDF',
-    title: 'ลากเพื่อสลับลำดับหน้า ลบ หมุน หรือทำสำเนาแต่ละหน้า',
-    description: 'ลากสลับลำดับ ลบ หรือหมุนแต่ละหน้าในไฟล์ PDF ได้อิสระ',
-    uploadLabel: 'เลือกไฟล์ PDF ที่ต้องการจัดเรียงหน้าใหม่',
-    uploadSubtext: 'แสดง Thumbnail ทุกหน้า • ลากวางสลับตำแหน่งหน้าได้อย่างลื่นไหล',
-    badge: 'สลับ/ลบ/หมุน',
-    icon: ArrowUpDown,
-    
-    
-    step2Label: 'ลากสลับและจัดการหน้า',
-    ctaLabel: 'บันทึกการจัดเรียง PDF',
   },
   {
     id: 'split',
@@ -1176,22 +1159,37 @@ export default function PdfTools() {
   const validTool = useMemo(() => {
     if (!toolId) return null;
     const normalized = toolId.replace(/-/g, '_') as ToolType;
+    // รองรับลิงก์เดิม /tools/pdf/organize โดยเปิดเป็นโหมดรวมเป็นหน้าในเครื่องมือรวมไฟล์ PDF
+    if (normalized === 'organize') return 'merge' as ToolType;
     return TOOL_CATALOG.find(t => t.id === normalized) ? normalized : null;
   }, [toolId]);
 
   const [activeTool, setActiveTool] = useState<ToolType>(() => validTool || 'merge');
+  // โหมดย่อยใน "รวมไฟล์ PDF": 'files' = รวมเป็นไฟล์ PDF, 'pages' = รวม/จัดเรียงเป็นหน้า PDF (ฟังก์ชันจัดเรียงเดิม)
+  const [mergeMode, setMergeMode] = useState<'files' | 'pages'>(() =>
+    toolId?.replace(/-/g, '_') === 'organize' ? 'pages' : 'files'
+  );
+  const isMergeFilesMode = activeTool === 'merge' && mergeMode === 'files';
+  const isMergePagesMode = activeTool === 'merge' && mergeMode === 'pages';
+  const loadedOrganizeFilesRef = useRef<File[]>([]);
   // If no toolId is in the URL (/tools/pdf), viewMode defaults to 'hub' (หน้าหลักตามรูปภาพ)
   const viewMode: 'workspace' | 'hub' = validTool ? 'workspace' : 'hub';
 
   useEffect(() => {
     if (validTool) {
       setActiveTool(validTool);
+      if (toolId?.replace(/-/g, '_') === 'organize') {
+        setMergeMode('pages');
+      }
     }
-  }, [validTool]);
+  }, [validTool, toolId]);
 
   const goToHub = () => {
+    loadedOrganizeFilesRef.current = [];
     setFiles([]);
     setMergeAddSlotIndex(null);
+    setOrganizeDocPages([]);
+    setOrganizeHistory({ past: [], present: [], future: [] });
     navigate('/');
   };
   const [hubCategory, setHubCategory] = useState<'all' | 'favorites' | ToolCategory>('all');
@@ -1792,7 +1790,7 @@ export default function PdfTools() {
 
   const hasMergeFiles = files.length > 0;
   useEffect(() => {
-    if (activeTool !== 'merge' || !hasMergeFiles || !mergeGridRef.current) return;
+    if (!isMergeFilesMode || !hasMergeFiles || !mergeGridRef.current) return;
     const grid = mergeGridRef.current;
     // ใช้ forceFallback: true เพื่อไม่ชนกับ HTML5 dropzone ของหน้าเว็บ และลากย้ายได้ทั้งการ์ดไฟล์และปุ่มเพิ่มไฟล์
     const sortable = new Sortable(grid, {
@@ -1834,10 +1832,10 @@ export default function PdfTools() {
       document.body.classList.remove('qs-sort-grabbing');
       sortable.destroy();
     };
-  }, [activeTool, hasMergeFiles]);
+  }, [isMergeFilesMode, hasMergeFiles]);
 
   useEffect(() => {
-    if (activeTool !== 'organize' || !organizeGridRef.current) return;
+    if (!isMergePagesMode || !organizeGridRef.current) return;
     const sortable = new Sortable(organizeGridRef.current, {
       draggable: '.sortable-page-card',
       animation: 260,
@@ -1879,7 +1877,7 @@ export default function PdfTools() {
       }
     });
     return () => sortable.destroy();
-  }, [activeTool, organizeDocPages]);
+  }, [isMergePagesMode, organizeDocPages]);
 
   useEffect(() => {
     if (activeTool !== 'img_to_pdf' || !imagesGridRef.current) return;
@@ -1958,31 +1956,64 @@ export default function PdfTools() {
 
   useEffect(() => {
     let isCancelled = false;
-    if (activeTool === 'organize' && files.length > 0 && files[0]) {
+    if (isMergePagesMode && files.length > 0) {
+      const prevLoaded = loadedOrganizeFilesRef.current;
+      // หากผู้ใช้กดเพิ่มไฟล์ PDF ต่อท้ายขณะที่กำลังจัดเรียงหน้าอยู่ ให้โหลดเฉพาะไฟล์ใหม่มาต่อท้ายโดยไม่ล้างลำดับที่จัดไว้แล้ว
+      const isPureAppend =
+        prevLoaded.length > 0 &&
+        files.length > prevLoaded.length &&
+        prevLoaded.every((f, idx) => files[idx] === f);
+      const isUnchanged =
+        prevLoaded.length === files.length &&
+        prevLoaded.every((f, idx) => files[idx] === f);
+
+      if (isUnchanged && organizeDocPages.length > 0) {
+        return;
+      }
+
+      const filesToLoad = isPureAppend ? files.slice(prevLoaded.length) : files;
+      const startFileIndex = isPureAppend ? prevLoaded.length : 0;
+
       setIsInitializingOrganize(true);
       const initOrganize = async () => {
         try {
-          const regDoc = await documentRegistry.registerDocument(files[0], pdfjs);
-          if (isCancelled) return;
-          const pages: PageModel[] = [];
-          for (let pIndex = 0; pIndex < regDoc.pageCount; pIndex++) {
-            const thumb = await documentRegistry.getThumbnail(regDoc.id, pIndex, pdfjs);
-            pages.push({
-              id: `page_${regDoc.id}_p${pIndex}`,
-              sourceDocumentId: regDoc.id,
-              sourcePageIndex: pIndex,
-              type: 'original',
-              rotationDelta: 0,
-              label: `${files[0].name} (หน้า ${pIndex + 1})`,
-              thumbnailUrl: thumb || '',
-              originalPageNumber: pIndex + 1,
-            });
-            documentRegistry.addRef(regDoc.id);
+          const newPages: PageModel[] = [];
+          const stamp = Date.now();
+          for (let i = 0; i < filesToLoad.length; i++) {
+            const file = filesToLoad[i];
+            if (!file) continue;
+            const regDoc = await documentRegistry.registerDocument(file, pdfjs);
+            if (isCancelled) return;
+            for (let pIndex = 0; pIndex < regDoc.pageCount; pIndex++) {
+              const thumb = await documentRegistry.getThumbnail(regDoc.id, pIndex, pdfjs);
+              if (isCancelled) return;
+              newPages.push({
+                id: `page_${regDoc.id}_f${startFileIndex + i}_p${pIndex}_${stamp}`,
+                sourceDocumentId: regDoc.id,
+                sourcePageIndex: pIndex,
+                type: 'original',
+                rotationDelta: 0,
+                label: `${file.name} (หน้า ${pIndex + 1})`,
+                thumbnailUrl: thumb || '',
+                originalPageNumber: pIndex + 1,
+              });
+              documentRegistry.addRef(regDoc.id);
+            }
           }
           if (!isCancelled) {
-            setOrganizeDocPages(pages);
-            setOrganizeHistory(createInitialHistory(pages));
-            setNumPages(pages.length);
+            loadedOrganizeFilesRef.current = [...files];
+            if (isPureAppend) {
+              setOrganizeDocPages(prev => {
+                const combined = [...prev, ...newPages];
+                setOrganizeHistory(h => pushHistory(h, combined));
+                setNumPages(combined.length);
+                return combined;
+              });
+            } else {
+              setOrganizeDocPages(newPages);
+              setOrganizeHistory(createInitialHistory(newPages));
+              setNumPages(newPages.length);
+            }
           }
         } catch (err) {
           console.error('Error initializing organize pages:', err);
@@ -1991,17 +2022,25 @@ export default function PdfTools() {
         }
       };
       initOrganize();
-    } else if (activeTool !== 'organize') {
+    } else if (!isMergePagesMode || files.length === 0) {
+      loadedOrganizeFilesRef.current = [];
       setOrganizeDocPages([]);
       setOrganizeHistory({ past: [], present: [], future: [] });
     }
     return () => {
       isCancelled = true;
     };
-  }, [activeTool, files]);
+  }, [isMergePagesMode, files]);
 
   const switchTool = (tool: ToolType) => {
-    setActiveTool(tool);
+    const resolvedTool: ToolType = tool === 'organize' ? 'merge' : tool;
+    setActiveTool(resolvedTool);
+    if (tool === 'organize') {
+      setMergeMode('pages');
+    } else if (tool === 'merge') {
+      setMergeMode('files');
+    }
+    loadedOrganizeFilesRef.current = [];
     setFiles([]);
     setMergeAddSlotIndex(null);
     setNumPages(null);
@@ -2036,7 +2075,7 @@ export default function PdfTools() {
     setCompareResult(null);
     setImgCompressResult(null);
     setIsDragging(false);
-    navigate(`/tools/pdf/${tool}`);
+    navigate(`/tools/pdf/${resolvedTool}`);
   };
 
   const isImageFile = (f?: File | null) =>
@@ -2259,7 +2298,7 @@ export default function PdfTools() {
     } else if (activeTool === 'merge') {
       const validPdfs = newFiles.filter(isPdfFile);
       if (validPdfs.length > 0) {
-        if (append && mergeAddSlotIndex !== null) {
+        if (append && isMergeFilesMode && mergeAddSlotIndex !== null) {
           const insertAt = Math.max(0, Math.min(mergeAddSlotIndex, files.length));
           setFiles(prev => {
             const at = Math.max(0, Math.min(insertAt, prev.length));
@@ -2730,9 +2769,15 @@ export default function PdfTools() {
         relockOutputRef.current = prepared.lock;
       }
 
-      if (activeTool === 'merge') {
+      if (isMergeFilesMode) {
         const bytes = await mergePdfs(files, fileRotations);
         handleProcessSuccess(new Blob([bytes as any], { type: 'application/pdf' }), 'merged.pdf', 'รวมไฟล์ PDF');
+      } else if (isMergePagesMode) {
+        if (organizeDocPages.length === 0) {
+          throw new Error('กรุณาเลือกไฟล์ PDF หรือเพิ่มหน้าเอกสารก่อนเริ่มรวมและจัดเรียง');
+        }
+        const bytes = await buildCustomOrganizedPdf(organizeDocPages, organizeImageFitPolicy);
+        handleProcessSuccess(new Blob([bytes as any], { type: 'application/pdf' }), 'merged_pages.pdf', 'รวมและจัดเรียงหน้า PDF');
       } else if (activeTool === 'split') {
         const res = await splitPdfAdvanced(files[0], {
           mode: splitMode,
@@ -2748,12 +2793,6 @@ export default function PdfTools() {
         const pagesToDelete = parseNumbers(deleteStr);
         const bytes = await deletePagesPdf(files[0], pagesToDelete);
         handleProcessSuccess(new Blob([bytes as any], { type: 'application/pdf' }), 'deleted.pdf', 'ลบหน้า PDF');
-      } else if (activeTool === 'organize') {
-        if (organizeDocPages.length === 0) {
-          throw new Error('กรุณาเลือกไฟล์ PDF หรือเพิ่มหน้าเอกสารก่อนเริ่มจัดเรียง');
-        }
-        const bytes = await buildCustomOrganizedPdf(organizeDocPages, organizeImageFitPolicy);
-        handleProcessSuccess(new Blob([bytes as any], { type: 'application/pdf' }), 'organized.pdf', 'จัดเรียงและแทรกหน้า PDF');
       } else if (activeTool === 'pdf_to_img') {
         const result = await pdfToImages(
           files[0],
@@ -3169,7 +3208,7 @@ export default function PdfTools() {
     setSelectedPages([]);
     const initialPages = Array.from({ length: numPages }, (_, i) => i + 1);
     setOrganizePages(initialPages);
-    if (activeTool === 'organize') {
+    if (isMergePagesMode) {
       setOrderStr(initialPages.join(', '));
     }
   }
@@ -3296,7 +3335,7 @@ export default function PdfTools() {
   };
 
   const handlePageDragStart = (e: React.DragEvent, index: number) => {
-    if (activeTool !== 'organize') return;
+    if (!isMergePagesMode) return;
     setDraggedPageIndex(index);
     setDragOverPageIndex(index);
     e.dataTransfer.effectAllowed = 'move';
@@ -3304,7 +3343,7 @@ export default function PdfTools() {
   };
 
   const handlePageDragOver = (e: React.DragEvent, index: number) => {
-    if (activeTool !== 'organize') return;
+    if (!isMergePagesMode) return;
     e.preventDefault();
     e.dataTransfer.dropEffect = 'move';
     if (dragOverPageIndex !== index) {
@@ -3313,7 +3352,7 @@ export default function PdfTools() {
   };
 
   const handlePageDrop = (e: React.DragEvent, targetIndex: number) => {
-    if (activeTool !== 'organize') return;
+    if (!isMergePagesMode) return;
     e.preventDefault();
     e.stopPropagation();
     const sourceIndex = draggedPageIndex;
@@ -3332,7 +3371,7 @@ export default function PdfTools() {
   };
 
   const togglePageSelection = (pageNumber: number) => {
-    if (activeTool === 'organize') {
+    if (isMergePagesMode) {
       setSelectedPages(prev =>
         prev.includes(pageNumber) ? prev.filter(p => p !== pageNumber) : [...prev, pageNumber]
       );
@@ -3363,7 +3402,7 @@ export default function PdfTools() {
     (activeTool === 'split' && splitMode === 'ranges' && selectedPages.length === 0 && rangesStr === '') ||
     (activeTool === 'delete' && selectedPages.length === 0 && deleteStr === '') ||
     (activeTool === 'watermark' && wmMode === 'image' && !wmImageFile) ||
-    (activeTool === 'organize' && organizeDocPages.length === 0) ||
+    (isMergePagesMode && (organizeDocPages.length === 0 || isInitializingOrganize)) ||
     (activeTool === 'protect' && (!protectPassword || protectPassword !== protectConfirmPassword)) ||
     (activeTool === 'unlock' && (isCheckingUnlockEncryption || (unlockEncryptionInfo?.status === 'user_password_required' && !unlockPassword))) ||
     (activeTool === 'qr_generator' && !qrResolved.payload) ||
@@ -3428,14 +3467,13 @@ export default function PdfTools() {
                     <div className="max-h-80 overflow-y-auto space-y-1 pt-1">
                       {[
                         { id: 'e_sign' as ToolType, icon: PenTool, name: '✍️ เซ็นชื่อ & ตรายาง', desc: 'เซ็นลายเซ็น ประทับตรา' },
-                        { id: 'organize' as ToolType, icon: Move, name: '📄 จัดเรียง / สลับหน้า', desc: 'ลากสลับลำดับหน้า ลบหน้า' },
                         { id: 'compress' as ToolType, icon: Minimize2, name: '🗜️ บีบอัดลดขนาด', desc: 'ลดขนาดไฟล์ให้เล็กลง' },
                         { id: 'page_numbers' as ToolType, icon: Hash, name: '🏷️ ใส่เลขหน้า PDF', desc: 'เพิ่มเลขหน้าที่ X จาก Y' },
                         { id: 'watermark' as ToolType, icon: Stamp, name: '💧 ใส่ลายน้ำเอกสาร', desc: 'ปั๊มข้อความลับ สำเนา' },
                         { id: 'protect' as ToolType, icon: Lock, name: '🔒 ล็อครหัสผ่าน', desc: 'ป้องกันเอกสารด้วย AES' },
                         { id: 'split' as ToolType, icon: Scissors, name: '✂️ แยกไฟล์ / แยกหน้า', desc: 'ตัดแบ่งเอกสารออกเป็นไฟล์ย่อย' },
                         { id: 'burst' as ToolType, icon: Archive, name: '💥 แตกไฟล์รายหน้า (ZIP)', desc: '1 หน้า = 1 ไฟล์แยก' },
-                        { id: 'merge' as ToolType, icon: Layers, name: '🔄 รวมไฟล์ PDF', desc: 'ต่อไฟล์ PDF เข้าด้วยกัน' },
+                        { id: 'merge' as ToolType, icon: Layers, name: '🔄 รวมไฟล์ / จัดเรียงหน้า PDF', desc: 'รวมทั้งไฟล์ หรือสลับ ลบ หมุนรายหน้า' },
                       ]
                         .filter(t => t.id !== activeTool)
                         .map(t => {
@@ -3922,8 +3960,11 @@ export default function PdfTools() {
                   <button
                     type="button"
                     onClick={() => {
+                      loadedOrganizeFilesRef.current = [];
                       setFiles([]);
                       setMergeAddSlotIndex(null);
+                      setOrganizeDocPages([]);
+                      setOrganizeHistory({ past: [], present: [], future: [] });
                       setCompareFile2(null);
                       setCompareResult(null);
                       setImgCompressResult(null);
@@ -3963,11 +4004,21 @@ export default function PdfTools() {
                     </div>
 
                     <h2 className="text-base md:text-lg font-extrabold text-slate-900 mb-1.5">
-                      {isDragging ? 'วางไฟล์ลงที่นี่เพื่อเริ่มทำงานทันที!' : currentToolMeta.uploadLabel}
+                      {isDragging
+                        ? 'วางไฟล์ลงที่นี่เพื่อเริ่มทำงานทันที!'
+                        : isMergeFilesMode
+                        ? 'เลือกไฟล์ PDF ที่ต้องการรวมเป็นไฟล์เดียว (เลือกได้หลายไฟล์)'
+                        : isMergePagesMode
+                        ? 'เลือกไฟล์ PDF ที่ต้องการรวมและจัดเรียงเป็นหน้า (เลือกได้หลายไฟล์)'
+                        : currentToolMeta.uploadLabel}
                     </h2>
 
                     <p className="text-xs md:text-sm text-slate-500 mb-6 max-w-md leading-relaxed">
-                      {currentToolMeta.uploadSubtext}
+                      {isMergeFilesMode
+                        ? 'รองรับไฟล์ PDF หลายไฟล์พร้อมกัน • ลากสลับลำดับทั้งไฟล์ได้อิสระ'
+                        : isMergePagesMode
+                        ? 'แสดงภาพตัวอย่างทุกหน้าจากทุกไฟล์ • ลากสลับ ลบ หมุน หรือแทรกแต่ละหน้าได้อย่างอิสระ'
+                        : currentToolMeta.uploadSubtext}
                     </p>
 
                     <div className={`inline-flex items-center gap-2 px-6 py-3 rounded-2xl text-xs md:text-sm font-bold transition-all ${activeTheme.btn}`}>
@@ -4422,8 +4473,8 @@ export default function PdfTools() {
               ) : (
                 /* LOADED DOCUMENT CANVAS (Visual Preview Cards on #EEF1F6 Soft Desk) */
                 <div className={`w-full ${activeTool === 'compare_pdf' && compareResult ? 'max-w-7xl' : 'max-w-5xl'} mx-auto space-y-5`}>
-                  {/* CASE 1: Merge PDF Visual Thumbnail Card Gallery */}
-                  {activeTool === 'merge' && (
+                  {/* CASE 1: Merge PDF Visual Thumbnail Card Gallery — โหมดรวมเป็นไฟล์ PDF */}
+                  {isMergeFilesMode && (
                     <div className="bg-[#f5f4f9] border border-slate-200/90 rounded-3xl p-5 md:p-6">
                       <div className="flex flex-wrap items-center justify-between gap-3 mb-5 pb-3.5 border-b border-slate-200/80">
                         <div className="flex items-center gap-2.5">
@@ -4931,8 +4982,8 @@ export default function PdfTools() {
                     </div>
                   )}
 
-                  {/* CASE 3.5: Organize PDF Dedicated Visual Workspace (Multi-Source Page Grafting, True Insertion, SortableJS, High-res Thumbnails) */}
-                  {activeTool === 'organize' && (
+                  {/* CASE 3.5: Organize / Merge By Page Visual Workspace — โหมดรวมเป็นหน้า PDF */}
+                  {isMergePagesMode && (
                     <div className="bg-[#EEF1F6] border border-slate-200/90 rounded-3xl p-5 md:p-6 shadow-inner">
                       {/* Top Action Bar for Organize PDF */}
                       <div className="flex flex-wrap items-center justify-between gap-3 mb-5 pb-3.5 border-b border-slate-200/80">
@@ -6143,30 +6194,184 @@ export default function PdfTools() {
                 </div>
                 <div>
                   <h2 className="text-xs font-extrabold text-slate-900">ตั้งค่าเครื่องมือ</h2>
-                  <p className="text-[10px] text-slate-500">{currentToolMeta.step2Label}</p>
+                  <p className="text-[10px] text-slate-500">
+                    {isMergeFilesMode
+                      ? 'รวมเป็นไฟล์ PDF'
+                      : isMergePagesMode
+                      ? 'รวมเป็นหน้า / จัดเรียงหน้า'
+                      : currentToolMeta.step2Label}
+                  </p>
                 </div>
               </div>
               <span className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded-full border ${activeTheme.pill}`}>
-                {files.length > 0 ? `${files.length} ไฟล์` : 'พร้อมทำงาน'}
+                {isMergePagesMode && organizeDocPages.length > 0
+                  ? `${organizeDocPages.length} หน้า`
+                  : files.length > 0
+                  ? `${files.length} ไฟล์`
+                  : 'พร้อมทำงาน'}
               </span>
             </div>
 
             {/* Inspector Scrollable Controls Body */}
             <div className="flex-1 overflow-y-auto p-5 space-y-5 text-xs min-h-0">
 
-              {/* 2. MERGE PDF INSPECTOR */}
+              {/* 2. MERGE & ORGANIZE PDF INSPECTOR (เมนูเลือกโหมดฝั่งขวา: รวมเป็นไฟล์ / รวมเป็นหน้า) */}
               {activeTool === 'merge' && (
                 <div className="space-y-4">
-                  <div className={`p-4 ${activeTheme.softBg} border ${activeTheme.border} rounded-2xl space-y-1.5`}>
-                    <span className="block font-extrabold text-slate-900">การรวมไฟล์หลายฉบับ</span>
-                    <p className="text-slate-600 leading-relaxed">
-                      เลือกไฟล์ PDF ตั้งแต่ 2 ไฟล์ขึ้นไป ระบบจะนำทุกหน้ามาต่อกันตามลำดับที่คุณจัดเรียงไว้
-                    </p>
+                  {/* เมนูเลือกโหมดฝั่งขวา */}
+                  <div className="space-y-2">
+                    <span className="block font-extrabold text-slate-800 text-xs">รูปแบบการรวมเอกสาร</span>
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setMergeMode('files')}
+                        className={`p-3 rounded-2xl border text-left transition-all cursor-pointer flex flex-col gap-1 ${
+                          mergeMode === 'files'
+                            ? 'bg-sky-50 border-sky-500 text-sky-950 ring-1 ring-sky-500 shadow-xs'
+                            : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50 hover:border-slate-300'
+                        }`}
+                      >
+                        <div className="flex items-center gap-1.5 font-extrabold text-xs">
+                          <Layers size={14} className={mergeMode === 'files' ? 'text-sky-600' : 'text-slate-400'} />
+                          <span>รวมเป็นไฟล์</span>
+                        </div>
+                        <span className="text-[10px] leading-snug opacity-80">
+                          ต่อไฟล์ PDF ทั้งฉบับ ลากสลับลำดับไฟล์
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setMergeMode('pages')}
+                        className={`p-3 rounded-2xl border text-left transition-all cursor-pointer flex flex-col gap-1 ${
+                          mergeMode === 'pages'
+                            ? 'bg-sky-50 border-sky-500 text-sky-950 ring-1 ring-sky-500 shadow-xs'
+                            : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50 hover:border-slate-300'
+                        }`}
+                      >
+                        <div className="flex items-center gap-1.5 font-extrabold text-xs">
+                          <ArrowUpDown size={14} className={mergeMode === 'pages' ? 'text-sky-600' : 'text-slate-400'} />
+                          <span>รวมเป็นหน้า</span>
+                        </div>
+                        <span className="text-[10px] leading-snug opacity-80">
+                          ลากสลับ ลบ หมุน แทรกทีละหน้าอิสระ
+                        </span>
+                      </button>
+                    </div>
                   </div>
-                  <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl flex items-center justify-between">
-                    <span className="font-semibold text-slate-600">จำนวนไฟล์ที่เลือกแล้ว</span>
-                    <span className={`font-mono font-extrabold text-sm ${activeTheme.text}`}>{files.length} ไฟล์</span>
-                  </div>
+
+                  {/* ตัวเลือกและข้อมูลของโหมด: รวมเป็นไฟล์ PDF */}
+                  {mergeMode === 'files' && (
+                    <div className="space-y-4 pt-2 border-t border-slate-100">
+                      <div className={`p-4 ${activeTheme.softBg} border ${activeTheme.border} rounded-2xl space-y-1.5`}>
+                        <span className="block font-extrabold text-slate-900">รวมเป็นไฟล์ PDF หลายฉบับ</span>
+                        <p className="text-slate-600 leading-relaxed">
+                          เลือกไฟล์ PDF ตั้งแต่ 2 ไฟล์ขึ้นไป ระบบจะนำทุกหน้ามาต่อกันตามลำดับไฟล์ที่คุณจัดเรียงไว้
+                        </p>
+                      </div>
+                      <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl flex items-center justify-between">
+                        <span className="font-semibold text-slate-600">จำนวนไฟล์ที่เลือกแล้ว</span>
+                        <span className={`font-mono font-extrabold text-sm ${activeTheme.text}`}>{files.length} ไฟล์</span>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* ตัวเลือกและข้อมูลของโหมด: รวมเป็นหน้า PDF (ฟังก์ชันจัดเรียง PDF เดิม) */}
+                  {mergeMode === 'pages' && (
+                    <div className="space-y-4 pt-2 border-t border-slate-100">
+                      <div className="p-3.5 bg-sky-50/70 border border-sky-100 rounded-2xl space-y-1.5">
+                        <p className="font-extrabold text-sky-950 flex items-center gap-1.5 text-xs">
+                          <GripHorizontal size={14} className="text-sky-600" /> รวมและจัดเรียงทีละหน้าได้อิสระ
+                        </p>
+                        <p className="text-slate-600 text-[11px] leading-relaxed">
+                          ลากการ์ดหน้าเอกสารเพื่อสลับลำดับ ลบ หมุน หรือใช้ปุ่ม + เพื่อแทรกหน้า PDF และรูปภาพใหม่ได้ทันที
+                        </p>
+                      </div>
+
+                      {/* Document & Page Count Summary */}
+                      <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl flex items-center justify-between">
+                        <span className="font-semibold text-slate-600">จำนวนหน้ารวมในเอกสาร</span>
+                        <span className="font-mono font-extrabold text-sm text-sky-700">{organizeDocPages.length} หน้า</span>
+                      </div>
+
+                      {/* Image Fit Policy Options */}
+                      <div className="pt-2 border-t border-slate-100 space-y-2">
+                        <label className="block font-bold text-slate-800 text-xs">
+                          ขนาดหน้ากระดาษเมื่อแทรกรูปภาพ
+                        </label>
+                        <div className="grid grid-cols-2 gap-2 text-xs">
+                          <button
+                            type="button"
+                            onClick={() => setOrganizeImageFitPolicy('fit_a4')}
+                            className={`p-2.5 rounded-xl border text-left font-semibold transition-all cursor-pointer ${
+                              organizeImageFitPolicy === 'fit_a4'
+                                ? 'bg-sky-50 border-sky-500 text-sky-900 ring-1 ring-sky-500'
+                                : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+                            }`}
+                          >
+                            <div className="font-bold">ขนาด A4 มาตรฐาน</div>
+                            <div className="text-[10px] text-slate-400 mt-0.5">ปรับพอดีหน้า รักษาอัตราส่วน</div>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setOrganizeImageFitPolicy('original_size')}
+                            className={`p-2.5 rounded-xl border text-left font-semibold transition-all cursor-pointer ${
+                              organizeImageFitPolicy === 'original_size'
+                                ? 'bg-sky-50 border-sky-500 text-sky-900 ring-1 ring-sky-500'
+                                : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+                            }`}
+                          >
+                            <div className="font-bold">ขนาดต้นฉบับ</div>
+                            <div className="text-[10px] text-slate-400 mt-0.5">ตามสัดส่วนพิกเซลของภาพ</div>
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* History Action Buttons */}
+                      <div className="pt-2 border-t border-slate-100 space-y-2">
+                        <span className="block font-bold text-slate-700 text-[11px]">จัดการประวัติการแก้ไข</span>
+                        <div className="grid grid-cols-2 gap-2">
+                          <button
+                            type="button"
+                            disabled={organizeHistory.past.length === 0}
+                            onClick={handleUndoOrganize}
+                            className="py-2 px-3 bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 rounded-xl font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-40 shadow-2xs"
+                          >
+                            <Undo2 size={13} /> ย้อนกลับ (Undo)
+                          </button>
+                          <button
+                            type="button"
+                            disabled={organizeHistory.future.length === 0}
+                            onClick={handleRedoOrganize}
+                            className="py-2 px-3 bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 rounded-xl font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-40 shadow-2xs"
+                          >
+                            <Redo2 size={13} /> ทำซ้ำ (Redo)
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Sequence Preview Badges */}
+                      {organizeDocPages.length > 0 && (
+                        <div className="pt-2 border-t border-slate-100 space-y-1.5">
+                          <span className="block font-bold text-slate-700 text-[11px]">สรุปลำดับหน้าปัจจุบัน</span>
+                          <div className="flex flex-wrap gap-1 max-h-40 overflow-y-auto p-2 bg-slate-50 rounded-xl border border-slate-200/60">
+                            {organizeDocPages.map((pageItem, idx) => (
+                              <span
+                                key={pageItem.id}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white border border-slate-200 text-[10px] font-mono shadow-2xs"
+                              >
+                                <span className="font-bold text-sky-700">#{idx + 1}</span>
+                                <span className="text-slate-400">→</span>
+                                <span className="text-slate-700 truncate max-w-[90px]" title={pageItem.label}>
+                                  {pageItem.label}
+                                </span>
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -6320,103 +6525,6 @@ export default function PdfTools() {
                       หน้าที่ระบุจะถูกตัดออกจากเอกสาร และรันลำดับหน้าส่วนที่เหลือใหม่โดยอัตโนมัติ
                     </p>
                   </div>
-                </div>
-              )}
-
-              {/* 5. ORGANIZE PAGES INSPECTOR */}
-              {activeTool === 'organize' && (
-                <div className="space-y-4">
-                  <div className="p-3.5 bg-sky-50/70 border border-sky-100 rounded-2xl space-y-1.5">
-                    <p className="font-extrabold text-sky-950 flex items-center gap-1.5 text-xs">
-                      <GripHorizontal size={14} className="text-sky-600" /> ลากวางเพื่อสลับหน้าได้อิสระ
-                    </p>
-                    <p className="text-slate-600 text-[11px] leading-relaxed">
-                      ลากการ์ดหน้าเอกสารเพื่อสลับลำดับ หรือใช้ปุ่ม + บนการ์ดเพื่อแทรกหน้า PDF และรูปภาพใหม่ได้ทันที
-                    </p>
-                  </div>
-
-                  {/* Document & Page Count Summary */}
-                  <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl flex items-center justify-between">
-                    <span className="font-semibold text-slate-600">จำนวนหน้ารวมในเอกสาร</span>
-                    <span className="font-mono font-extrabold text-sm text-sky-700">{organizeDocPages.length} หน้า</span>
-                  </div>
-
-                  {/* Image Fit Policy Options */}
-                  <div className="pt-2 border-t border-slate-100 space-y-2">
-                    <label className="block font-bold text-slate-800 text-xs">
-                      ขนาดหน้ากระดาษเมื่อแทรกรูปภาพ
-                    </label>
-                    <div className="grid grid-cols-2 gap-2 text-xs">
-                      <button
-                        type="button"
-                        onClick={() => setOrganizeImageFitPolicy('fit_a4')}
-                        className={`p-2.5 rounded-xl border text-left font-semibold transition-all cursor-pointer ${
-                          organizeImageFitPolicy === 'fit_a4'
-                            ? 'bg-sky-50 border-sky-500 text-sky-900 ring-1 ring-sky-500'
-                            : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
-                        }`}
-                      >
-                        <div className="font-bold">ขนาด A4 มาตรฐาน</div>
-                        <div className="text-[10px] text-slate-400 mt-0.5">ปรับพอดีหน้า รักษาอัตราส่วน</div>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setOrganizeImageFitPolicy('original_size')}
-                        className={`p-2.5 rounded-xl border text-left font-semibold transition-all cursor-pointer ${
-                          organizeImageFitPolicy === 'original_size'
-                            ? 'bg-sky-50 border-sky-500 text-sky-900 ring-1 ring-sky-500'
-                            : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
-                        }`}
-                      >
-                        <div className="font-bold">ขนาดต้นฉบับ</div>
-                        <div className="text-[10px] text-slate-400 mt-0.5">ตามสัดส่วนพิกเซลของภาพ</div>
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* History Action Buttons */}
-                  <div className="pt-2 border-t border-slate-100 space-y-2">
-                    <span className="block font-bold text-slate-700 text-[11px]">จัดการประวัติการแก้ไข</span>
-                    <div className="grid grid-cols-2 gap-2">
-                      <button
-                        type="button"
-                        disabled={organizeHistory.past.length === 0}
-                        onClick={handleUndoOrganize}
-                        className="py-2 px-3 bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 rounded-xl font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-40 shadow-2xs"
-                      >
-                        <Undo2 size={13} /> ย้อนกลับ (Undo)
-                      </button>
-                      <button
-                        type="button"
-                        disabled={organizeHistory.future.length === 0}
-                        onClick={handleRedoOrganize}
-                        className="py-2 px-3 bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 rounded-xl font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-40 shadow-2xs"
-                      >
-                        <Redo2 size={13} /> ทำซ้ำ (Redo)
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Sequence Preview Badges */}
-                  {organizeDocPages.length > 0 && (
-                    <div className="pt-2 border-t border-slate-100 space-y-1.5">
-                      <span className="block font-bold text-slate-700 text-[11px]">สรุปลำดับหน้าปัจจุบัน</span>
-                      <div className="flex flex-wrap gap-1 max-h-40 overflow-y-auto p-2 bg-slate-50 rounded-xl border border-slate-200/60">
-                        {organizeDocPages.map((pageItem, idx) => (
-                          <span
-                            key={pageItem.id}
-                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white border border-slate-200 text-[10px] font-mono shadow-2xs"
-                          >
-                            <span className="font-bold text-sky-700">#{idx + 1}</span>
-                            <span className="text-slate-400">→</span>
-                            <span className="text-slate-700 truncate max-w-[90px]" title={pageItem.label}>
-                              {pageItem.label}
-                            </span>
-                          </span>
-                        ))}
-                      </div>
-                    </div>
-                  )}
                 </div>
               )}
 
@@ -8355,8 +8463,12 @@ export default function PdfTools() {
                       <span>
                         {activeTool === 'img_to_pdf' && files.length > 0
                           ? `${currentToolMeta.ctaLabel} (${files.length} ภาพ)`
-                          : activeTool === 'merge' && files.length > 0
-                          ? `${currentToolMeta.ctaLabel} (${files.length} ไฟล์)`
+                          : isMergeFilesMode && files.length > 0
+                          ? `รวมไฟล์และดาวน์โหลด PDF (${files.length} ไฟล์)`
+                          : isMergePagesMode
+                          ? organizeDocPages.length > 0
+                            ? `รวมและบันทึก PDF (${organizeDocPages.length} หน้า)`
+                            : 'รวมและบันทึก PDF รายหน้า'
                           : activeTool === 'unlock' && unlockEncryptionInfo?.status === 'not_encrypted'
                           ? 'เปิดดูและดาวน์โหลดเอกสาร'
                           : activeTool === 'repair'
