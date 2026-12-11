@@ -287,12 +287,14 @@ body.qs-sort-grabbing * {
   transition: none !important;
 }
 /* การ์ดต้นทางที่ค้างในแถว = ช่องว่างที่จะวาง */
-.pdf-file-card.is-placeholder {
+.pdf-file-card.is-placeholder,
+.pdf-add-card.is-placeholder {
   background: transparent !important;
   border: 1px dashed #e0524a !important;
   border-radius: 8px;
 }
-.pdf-file-card.is-placeholder > * {
+.pdf-file-card.is-placeholder > *,
+.pdf-add-card.is-placeholder > * {
   opacity: 0 !important;
 }
 /* ระหว่างลาก: ซ่อน tooltip และปุ่มทั้งหมด */
@@ -300,6 +302,10 @@ body.qs-sort-grabbing * {
 .pdf-merge-grid.is-sorting .pdf-file-card__tip {
   opacity: 0 !important;
 }
-.pdf-merge-grid.is-sorting .pdf-file-card {
-  cursor: move;
+.pdf-merge-grid.is-sorting .pdf-file-card,
+.pdf-merge-grid.is-sorting .pdf-add-card {
+  cursor: grabbing;
+}
+.pdf-merge-grid:not(.is-sorting) .pdf-add-card:hover {
+  cursor: grab;
 }

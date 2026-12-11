@@ -1129,7 +1129,7 @@ function PdfFileThumbnailCard({
   const sizeLabel = file.size >= 1024 * 1024 ? `${(file.size / 1024 / 1024).toFixed(2)} MB` : `${(file.size / 1024).toFixed(2)} KB`;
 
   return (
-    <div data-id={index} className="pdf-file-card sortable-file-card" title="">
+    <div data-id={index} className="pdf-file-card pdf-merge-item sortable-file-card" title="">
       {/* tooltip เหนือการ์ด: ขนาดไฟล์ - จำนวนหน้า */}
       <div className="pdf-file-card__tip" data-testid="file-card-tooltip" role="tooltip">
         {sizeLabel} - {filePages === null ? '…' : filePages} pages
@@ -1191,6 +1191,7 @@ export default function PdfTools() {
 
   const goToHub = () => {
     setFiles([]);
+    setMergeAddSlotIndex(null);
     navigate('/');
   };
   const [hubCategory, setHubCategory] = useState<'all' | 'favorites' | ToolCategory>('all');
@@ -1252,6 +1253,8 @@ export default function PdfTools() {
   const [draggedFileIndex, setDraggedFileIndex] = useState<number | null>(null);
   const [dragOverFileIndex, setDragOverFileIndex] = useState<number | null>(null);
   const [fileRotations, setFileRotations] = useState<{ [fileIndex: number]: number }>({});
+  // ตำแหน่งการ์ด "+ เพิ่มไฟล์ PDF" ในหน้ารวมไฟล์ (null = อยู่ท้ายสุดเสมอ, ตัวเลข = ตำแหน่งที่ผู้ใช้ลากไปวาง)
+  const [mergeAddSlotIndex, setMergeAddSlotIndex] = useState<number | null>(null);
   const [showToolSwitcher, setShowToolSwitcher] = useState(false);
 
   // Rotation State
@@ -1688,8 +1691,28 @@ export default function PdfTools() {
 
   // SortableJS Drag & Drop Grid Containers
   const mergeGridRef = useRef<HTMLDivElement>(null);
+  const mergeAddInputRef = useRef<HTMLInputElement>(null);
+  const mergeJustDraggedRef = useRef(false);
+  const fileKeyMapRef = useRef(new WeakMap<File, string>());
+  const fileKeySeqRef = useRef(0);
   const organizeGridRef = useRef<HTMLDivElement>(null);
   const imagesGridRef = useRef<HTMLDivElement>(null);
+
+  /** สร้าง React key ที่ไม่ซ้ำกันแน่นอนแม้ผู้ใช้เพิ่มไฟล์ชื่อ/ขนาดเดียวกันหลายครั้ง */
+  const getStableFileKeys = (list: File[]): string[] => {
+    const seen = new Map<File, number>();
+    return list.map(file => {
+      let base = fileKeyMapRef.current.get(file);
+      if (!base) {
+        fileKeySeqRef.current += 1;
+        base = `file_${fileKeySeqRef.current}`;
+        fileKeyMapRef.current.set(file, base);
+      }
+      const occ = seen.get(file) ?? 0;
+      seen.set(file, occ + 1);
+      return occ === 0 ? base : `${base}_dup_${occ}`;
+    });
+  };
   // รหัสผ่านของไฟล์ PDF ที่ผู้ใช้พิมพ์ไว้ตอนเปิดพรีวิว (ใช้ถอดรหัสก่อนประมวลผล จะได้ไม่ต้องถามซ้ำ)
   const pdfPasswordCacheRef = useRef(new WeakMap<File, string>());
   // ถ้าไฟล์ต้นฉบับล็อกรหัสไว้ ไฟล์ผลลัพธ์ต้องล็อกด้วยรหัสและการเข้ารหัสแบบเดิม
@@ -1732,51 +1755,86 @@ export default function PdfTools() {
     },
   });
 
-  /** ย้ายไฟล์ + ให้มุมหมุนติดไปกับไฟล์นั้น (มุมหมุนเก็บตามลำดับ) */
-  const moveFileWithRotation = (from: number, to: number) => {
-    moveFileItem(from, to);
-    setFileRotations(prev => {
-      const n = files.length;
-      const rots = Array.from({ length: n }, (_, i) => prev[i] || 0);
-      const [r] = rots.splice(from, 1);
-      rots.splice(to, 0, r);
-      const next: Record<number, number> = {};
-      rots.forEach((v, i) => { if (v) next[i] = v; });
-      return next;
-    });
+  type MergeSlot = { kind: 'file'; fileIdx: number } | { kind: 'add' };
+  const getEffectiveMergeAddIndex = (len: number, slot: number | null) =>
+    slot === null ? len : Math.max(0, Math.min(slot, len));
+
+  /** จัดลำดับใหม่ทั้งการ์ดไฟล์ PDF และการ์ดปุ่มเพิ่มไฟล์ (+ เพิ่มไฟล์ PDF) พร้อมย้ายมุมหมุนตามไฟล์ */
+  const reorderMergeGrid = (oldIndex: number, newIndex: number) => {
+    const addIdx = getEffectiveMergeAddIndex(files.length, mergeAddSlotIndex);
+    const slots: MergeSlot[] = files.map((_, i) => ({ kind: 'file', fileIdx: i }));
+    slots.splice(addIdx, 0, { kind: 'add' });
+    if (oldIndex < 0 || oldIndex >= slots.length || newIndex < 0 || newIndex >= slots.length) return;
+    const [moved] = slots.splice(oldIndex, 1);
+    slots.splice(newIndex, 0, moved);
+
+    const nextAddIdx = slots.findIndex(s => s.kind === 'add');
+    const nextFileOrder = slots
+      .filter((s): s is { kind: 'file'; fileIdx: number } => s.kind === 'file')
+      .map(s => s.fileIdx);
+
+    setMergeAddSlotIndex(nextAddIdx === nextFileOrder.length ? null : nextAddIdx);
+    const orderChanged = nextFileOrder.some((oldFileIdx, newFileIdx) => oldFileIdx !== newFileIdx);
+    if (orderChanged) {
+      setFiles(prev => nextFileOrder.map(idx => prev[idx]).filter(Boolean));
+      setFileRotations(prev => {
+        const next: Record<number, number> = {};
+        nextFileOrder.forEach((oldFileIdx, newFileIdx) => {
+          if (prev[oldFileIdx]) next[newFileIdx] = prev[oldFileIdx];
+        });
+        return next;
+      });
+    }
   };
 
+  const reorderMergeGridRef = useRef(reorderMergeGrid);
+  reorderMergeGridRef.current = reorderMergeGrid;
+
+  const hasMergeFiles = files.length > 0;
   useEffect(() => {
-    if (activeTool !== 'merge' || !mergeGridRef.current) return;
+    if (activeTool !== 'merge' || !hasMergeFiles || !mergeGridRef.current) return;
     const grid = mergeGridRef.current;
-    // ลากแบบ native HTML5 (ภาพลากของเบราว์เซอร์) — จอสัมผัส Sortable ใช้โหมดจำลองให้เอง
+    // ใช้ forceFallback: true เพื่อไม่ชนกับ HTML5 dropzone ของหน้าเว็บ และลากย้ายได้ทั้งการ์ดไฟล์และปุ่มเพิ่มไฟล์
     const sortable = new Sortable(grid, {
-      draggable: '.pdf-file-card',
-      forceFallback: false,
+      draggable: '.pdf-merge-item',
+      forceFallback: true,
+      fallbackOnBody: true,
+      fallbackTolerance: 4,
       animation: 220,
       easing: 'cubic-bezier(0.25, 1, 0.5, 1)',
-      direction: 'horizontal',
       ghostClass: 'is-placeholder',
       chosenClass: 'is-chosen',
       dragClass: 'is-dragging',
+      fallbackClass: 'qs-sort-floating',
+      swapThreshold: 0.6,
       delay: 150,
       delayOnTouchOnly: true,
       touchStartThreshold: 5,
       filter: 'button, a, input, [data-no-drag], .no-drag',
       preventOnFilter: false,
-      onStart: () => grid.classList.add('is-sorting'),
+      onStart: () => {
+        mergeJustDraggedRef.current = true;
+        grid.classList.add('is-sorting');
+        document.body.classList.add('qs-sort-grabbing');
+      },
       onEnd: (evt) => {
         grid.classList.remove('is-sorting');
+        document.body.classList.remove('qs-sort-grabbing');
+        window.setTimeout(() => { mergeJustDraggedRef.current = false; }, 120);
         const { item, from, oldIndex, newIndex } = evt;
         if (oldIndex === undefined || newIndex === undefined || oldIndex === newIndex) return;
-        // คืน DOM ให้ React แล้วค่อยเปลี่ยนลำดับใน array
+        // คืน DOM ให้ React แล้วค่อยเปลี่ยนลำดับใน array (ป้องกัน DOM เพี้ยน/ซ้ำ)
         from.removeChild(item);
         from.insertBefore(item, from.children[oldIndex] ?? null);
-        moveFileWithRotation(oldIndex, newIndex);
+        reorderMergeGridRef.current(oldIndex, newIndex);
       },
     });
-    return () => sortable.destroy();
-  }, [activeTool, files]);
+    return () => {
+      grid.classList.remove('is-sorting');
+      document.body.classList.remove('qs-sort-grabbing');
+      sortable.destroy();
+    };
+  }, [activeTool, hasMergeFiles]);
 
   useEffect(() => {
     if (activeTool !== 'organize' || !organizeGridRef.current) return;
@@ -1945,6 +2003,7 @@ export default function PdfTools() {
   const switchTool = (tool: ToolType) => {
     setActiveTool(tool);
     setFiles([]);
+    setMergeAddSlotIndex(null);
     setNumPages(null);
     setSelectedPages([]);
     setOrganizePages([]);
@@ -2200,7 +2259,25 @@ export default function PdfTools() {
     } else if (activeTool === 'merge') {
       const validPdfs = newFiles.filter(isPdfFile);
       if (validPdfs.length > 0) {
-        setFiles(prev => (append ? [...prev, ...validPdfs] : validPdfs));
+        if (append && mergeAddSlotIndex !== null) {
+          const insertAt = Math.max(0, Math.min(mergeAddSlotIndex, files.length));
+          setFiles(prev => {
+            const at = Math.max(0, Math.min(insertAt, prev.length));
+            return [...prev.slice(0, at), ...validPdfs, ...prev.slice(at)];
+          });
+          setFileRotations(prev => {
+            const next: Record<number, number> = {};
+            for (const [kStr, deg] of Object.entries(prev)) {
+              const k = Number(kStr);
+              if (deg) next[k >= insertAt ? k + validPdfs.length : k] = deg;
+            }
+            return next;
+          });
+          setMergeAddSlotIndex(insertAt + validPdfs.length);
+        } else {
+          setFiles(prev => (append ? [...prev, ...validPdfs] : validPdfs));
+          if (!append) setMergeAddSlotIndex(null);
+        }
       } else {
         alert('กรุณาเลือกหรือวางไฟล์ PDF');
       }
@@ -2241,19 +2318,25 @@ export default function PdfTools() {
     }
   };
 
+  const isExternalFileDrag = (e: React.DragEvent<HTMLElement>) =>
+    Array.from(e.dataTransfer?.types || []).includes('Files');
+
   const handleDragOver = (e: React.DragEvent<HTMLElement>) => {
+    if (!isExternalFileDrag(e)) return;
     e.preventDefault();
     e.stopPropagation();
     if (!isDragging) setIsDragging(true);
   };
 
   const handleDragEnter = (e: React.DragEvent<HTMLElement>) => {
+    if (!isExternalFileDrag(e)) return;
     e.preventDefault();
     e.stopPropagation();
     setIsDragging(true);
   };
 
   const handleDragLeave = (e: React.DragEvent<HTMLElement>) => {
+    if (!isExternalFileDrag(e)) return;
     e.preventDefault();
     e.stopPropagation();
     if (e.currentTarget.contains(e.relatedTarget as Node)) return;
@@ -2261,6 +2344,7 @@ export default function PdfTools() {
   };
 
   const handleDrop = (e: React.DragEvent<HTMLElement>) => {
+    if (!isExternalFileDrag(e)) return;
     e.preventDefault();
     e.stopPropagation();
     setIsDragging(false);
@@ -2292,9 +2376,17 @@ export default function PdfTools() {
   const deleteFileItem = (index: number) => {
     setFiles(prev => prev.filter((_, i) => i !== index));
     setFileRotations(prev => {
-      const next = { ...prev };
-      delete next[index];
+      const next: Record<number, number> = {};
+      for (const [kStr, deg] of Object.entries(prev)) {
+        const k = Number(kStr);
+        if (k === index || !deg) continue;
+        next[k > index ? k - 1 : k] = deg;
+      }
       return next;
+    });
+    setMergeAddSlotIndex(prev => {
+      if (prev === null) return null;
+      return index < prev ? Math.max(0, prev - 1) : prev;
     });
   };
 
@@ -3831,6 +3923,7 @@ export default function PdfTools() {
                     type="button"
                     onClick={() => {
                       setFiles([]);
+                      setMergeAddSlotIndex(null);
                       setCompareFile2(null);
                       setCompareResult(null);
                       setImgCompressResult(null);
@@ -4359,36 +4452,62 @@ export default function PdfTools() {
                         </div>
                       </div>
 
-                      <div ref={mergeGridRef} className="pdf-merge-grid">
-                        {files.map((file, i) => (
-                          <PdfFileThumbnailCard
-                            key={`${file.name}_${file.size}_${file.lastModified || i}`}
-                            file={file}
-                            index={i}
-                            total={files.length}
-                            rotation={fileRotations[i] || 0}
-                            onRotate={rotateSingleFile}
-                            onDelete={deleteFileItem}
-                            onZoom={(f, p, title) => setZoomTarget({ file: f, pageNumber: p, title })}
-                          />
-                        ))}
-
-                        {/* Add More PDF Card */}
-                        <label className="no-drag group w-[198px] h-[244px] bg-white/60 hover:bg-white rounded-lg p-4 border border-dashed border-rose-300/80 hover:border-rose-500 transition-colors duration-200 flex flex-col items-center justify-center cursor-pointer">
-                          <div className="w-14 h-14 rounded-2xl bg-rose-50 text-rose-600 border border-rose-200 flex items-center justify-center mb-3 group-hover:scale-105 transition-transform">
-                            <Plus size={24} aria-hidden="true" />
-                          </div>
-                          <span className="text-xs font-extrabold text-slate-800">เพิ่มไฟล์ PDF ต่อท้าย</span>
-                          <span className="text-[11px] text-slate-400 mt-1 text-center">คลิกหรือลากไฟล์มาวางเพิ่ม</span>
-                          <input
-                            type="file"
-                            className="hidden"
-                            accept=".pdf"
-                            multiple
-                            onChange={handleAddMoreFiles}
-                          />
-                        </label>
-                      </div>
+                      {(() => {
+                        const fileKeys = getStableFileKeys(files);
+                        const addIdx = getEffectiveMergeAddIndex(files.length, mergeAddSlotIndex);
+                        const slots: MergeSlot[] = files.map((_, idx) => ({ kind: 'file', fileIdx: idx }));
+                        slots.splice(addIdx, 0, { kind: 'add' });
+                        return (
+                          <>
+                            <div ref={mergeGridRef} className="pdf-merge-grid">
+                              {slots.map((slot) =>
+                                slot.kind === 'add' ? (
+                                  <div
+                                    key="__merge_add_card__"
+                                    role="button"
+                                    tabIndex={0}
+                                    onClick={() => {
+                                      if (!mergeJustDraggedRef.current) mergeAddInputRef.current?.click();
+                                    }}
+                                    onKeyDown={(e) => {
+                                      if (e.key === 'Enter' || e.key === ' ') {
+                                        e.preventDefault();
+                                        mergeAddInputRef.current?.click();
+                                      }
+                                    }}
+                                    className="pdf-merge-item pdf-add-card sortable-file-card group w-[198px] h-[244px] bg-white/70 hover:bg-white rounded-lg p-4 border border-dashed border-rose-300/80 hover:border-rose-500 transition-colors duration-200 flex flex-col items-center justify-center cursor-pointer select-none"
+                                  >
+                                    <div className="w-14 h-14 rounded-2xl bg-rose-50 text-rose-600 border border-rose-200 flex items-center justify-center mb-3 group-hover:scale-105 transition-transform">
+                                      <Plus size={24} aria-hidden="true" />
+                                    </div>
+                                    <span className="text-xs font-extrabold text-slate-800">เพิ่มไฟล์ PDF</span>
+                                    <span className="text-[11px] text-slate-400 mt-1 text-center">คลิกเพิ่ม หรือลากย้ายตำแหน่งได้</span>
+                                  </div>
+                                ) : (
+                                  <PdfFileThumbnailCard
+                                    key={fileKeys[slot.fileIdx]}
+                                    file={files[slot.fileIdx]}
+                                    index={slot.fileIdx}
+                                    total={files.length}
+                                    rotation={fileRotations[slot.fileIdx] || 0}
+                                    onRotate={rotateSingleFile}
+                                    onDelete={deleteFileItem}
+                                    onZoom={(f, p, title) => setZoomTarget({ file: f, pageNumber: p, title })}
+                                  />
+                                )
+                              )}
+                            </div>
+                            <input
+                              ref={mergeAddInputRef}
+                              type="file"
+                              className="hidden"
+                              accept=".pdf"
+                              multiple
+                              onChange={handleAddMoreFiles}
+                            />
+                          </>
+                        );
+                      })()}
                     </div>
                   )}
 
@@ -4404,15 +4523,18 @@ export default function PdfTools() {
                         </span>
                       </div>
                       <div ref={imagesGridRef} className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 gap-5">
-                        {files.map((file, idx) => (
-                          <ImagePreviewItem
-                            key={`${file.name}_${idx}_${file.size}`}
-                            file={file}
-                            index={idx}
-                            total={files.length}
-                            onDelete={deleteFileItem}
-                          />
-                        ))}
+                        {(() => {
+                          const imgKeys = getStableFileKeys(files);
+                          return files.map((file, idx) => (
+                            <ImagePreviewItem
+                              key={imgKeys[idx]}
+                              file={file}
+                              index={idx}
+                              total={files.length}
+                              onDelete={deleteFileItem}
+                            />
+                          ));
+                        })()}
 
                         {/* Add More Images Card */}
                         <label className="no-drag group bg-white/60 hover:bg-white rounded-2xl p-5 border-2 border-dashed border-teal-300/80 hover:border-teal-500 transition-all duration-200 flex flex-col items-center justify-center min-h-[276px] cursor-pointer shadow-2xs hover:shadow-md">
