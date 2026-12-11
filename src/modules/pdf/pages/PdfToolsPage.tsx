@@ -5974,7 +5974,8 @@ export default function PdfTools() {
             </div>
           </main>
 
-          {/* PANE 3: RIGHT LIVE SETTINGS INSPECTOR & ACTION DOCK */}
+          {/* PANE 3: RIGHT LIVE SETTINGS INSPECTOR & ACTION DOCK (ซ่อนในโหมดใบเสนอราคา — ปุ่มดาวน์โหลดอยู่ในฟอร์มแล้ว) */}
+          {activeTool !== 'quotation_maker' && (
           <aside className="w-full lg:w-[320px] xl:w-[350px] shrink-0 bg-white border-t lg:border-t-0 lg:border-l border-slate-200/90 flex flex-col lg:h-full min-h-0">
             {/* Inspector Header */}
             <div className="px-5 py-4 border-b border-slate-200/80 flex items-center justify-between shrink-0">
@@ -6912,33 +6913,6 @@ export default function PdfTools() {
                   </div>
                 </div>
               )}
-              {/* QUOTATION MAKER INSPECTOR */}
-              {activeTool === 'quotation_maker' && (
-                <div className="space-y-4">
-                  <div className="p-4 bg-sky-50 rounded-2xl border border-sky-200 text-xs text-sky-900 leading-relaxed">
-                    📑 <strong>สร้างใบเสนอราคา:</strong> กรอกข้อมูลในแบบฟอร์มด้านซ้าย ระบบคำนวณส่วนลด ภาษีมูลค่าเพิ่ม และยอดสุทธิให้อัตโนมัติ ใส่เลขพร้อมเพย์เพื่อเพิ่ม QR ชำระเงินในเอกสาร
-                  </div>
-                  <div>
-                    <label className="block text-xs font-bold text-slate-800 mb-1">เลขที่ใบเสนอราคา</label>
-                    <input
-                      type="text"
-                      value={quoteData.quoteNo}
-                      onChange={(e) => setQuoteData(prev => ({ ...prev, quoteNo: e.target.value }))}
-                      className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-bold text-slate-800 mb-1">ชื่อลูกค้า / บริษัท</label>
-                    <input
-                      type="text"
-                      value={quoteData.customer.name}
-                      onChange={(e) => setQuoteData(prev => ({ ...prev, customer: { ...prev.customer, name: e.target.value } }))}
-                      className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs"
-                    />
-                  </div>
-                </div>
-              )}
-
               {/* DOCUMENT TEMPLATES INSPECTOR */}
               {activeTool === 'doc_templates' && (
                 <div className="space-y-4">
@@ -8242,6 +8216,7 @@ export default function PdfTools() {
                 </button>
             </div>
           </aside>
+          )}
         </div>
       )}
 

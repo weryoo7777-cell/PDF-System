@@ -199,8 +199,9 @@ function Section({ title, children, aside }: { title: string; children: React.Re
 }
 
 export default function QuotationForm({ value: v, onChange, onBuildPdf, onDownloadPdf }: QuotationFormProps) {
-  // ---------------- ตัวอย่างก่อนดาวน์โหลด ----------------
+  // ---------------- ตัวอย่างก่อนดาวน์โหลด & ดาวน์โหลดทันที ----------------
   const [building, setBuilding] = useState(false);
+  const [downloading, setDownloading] = useState(false);
   const [buildError, setBuildError] = useState<string | null>(null);
   const [preview, setPreview] = useState<{ bytes: Uint8Array; quoteNo: string } | null>(null);
   const closePreview = useCallback(() => setPreview(null), []);
@@ -212,6 +213,16 @@ export default function QuotationForm({ value: v, onChange, onBuildPdf, onDownlo
     } catch (err: any) {
       setBuildError(String(err?.message || err));
     } finally { setBuilding(false); }
+  };
+  const downloadDirect = async () => {
+    setDownloading(true);
+    setBuildError(null);
+    try {
+      const bytes = await onBuildPdf();
+      onDownloadPdf(bytes, v.quoteNo);
+    } catch (err: any) {
+      setBuildError(String(err?.message || err));
+    } finally { setDownloading(false); }
   };
   const downloadFromPreview = () => {
     if (!preview) return;
@@ -452,13 +463,21 @@ export default function QuotationForm({ value: v, onChange, onBuildPdf, onDownlo
         </Field>
       </div>
 
-      <button type="button" onClick={openPreview} disabled={building} data-testid="quote-preview"
-        className="w-full font-bold text-sm py-3.5 px-6 rounded-2xl bg-gradient-to-r from-sky-500 to-blue-600 hover:from-sky-600 hover:to-blue-700 disabled:opacity-60 text-white shadow-md flex items-center justify-center gap-2 cursor-pointer">
-        {building
-          ? <><RefreshCw size={17} className="animate-spin" /><span>กำลังสร้างตัวอย่าง...</span></>
-          : <><Eye size={17} /><span>ดูตัวอย่างใบเสนอราคา</span></>}
-      </button>
-      {buildError && <p className="text-xs text-rose-600" data-testid="quote-preview-error">สร้างตัวอย่างไม่สำเร็จ: {buildError}</p>}
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <button type="button" onClick={openPreview} disabled={building || downloading} data-testid="quote-preview"
+          className="w-full font-bold text-sm py-3.5 px-6 rounded-2xl bg-white hover:bg-sky-50 disabled:opacity-60 text-sky-700 border-2 border-sky-500 shadow-sm flex items-center justify-center gap-2 cursor-pointer transition-colors">
+          {building
+            ? <><RefreshCw size={17} className="animate-spin" /><span>กำลังสร้างตัวอย่าง...</span></>
+            : <><Eye size={17} /><span>ดูตัวอย่างใบเสนอราคา</span></>}
+        </button>
+        <button type="button" onClick={downloadDirect} disabled={building || downloading} data-testid="quote-download"
+          className="w-full font-bold text-sm py-3.5 px-6 rounded-2xl bg-gradient-to-r from-sky-500 to-blue-600 hover:from-sky-600 hover:to-blue-700 disabled:opacity-60 text-white shadow-md flex items-center justify-center gap-2 cursor-pointer transition-all">
+          {downloading
+            ? <><RefreshCw size={17} className="animate-spin" /><span>กำลังสร้าง PDF...</span></>
+            : <><Download size={17} /><span>ดาวน์โหลดใบเสนอราคา (PDF)</span></>}
+        </button>
+      </div>
+      {buildError && <p className="text-xs text-rose-600" data-testid="quote-preview-error">สร้างไฟล์ไม่สำเร็จ: {buildError}</p>}
 
       {/* หน้าต่างตัวอย่าง: ดูเอกสารจริงก่อน แล้วค่อยดาวน์โหลด */}
       {preview && (
