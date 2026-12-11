@@ -5285,12 +5285,14 @@ export default function PdfTools() {
                           <div className="text-xs font-bold text-slate-700">รายการที่ระบบจะดำเนินการให้ไฟล์นี้:</div>
                           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
                             {[
-                              { on: excelCleanOptions.clearFormatting, title: 'Clear Formatting เซลล์ว่าง', desc: 'ลบเซลล์ว่างที่มีการตกแต่งรูปแบบโดยไม่จำเป็น' },
-                              { on: excelCleanOptions.unhideRows, title: 'ปลด Hide ทุกแถว (Unhide Rows)', desc: 'แสดงแถวที่ถูกซ่อนและแถวความสูง 0 ทั้งหมด' },
-                              { on: excelCleanOptions.unhideColumns, title: 'ปลด Hide ทุกคอลัมน์ (Unhide Columns)', desc: 'แสดงคอลัมน์ที่ถูกซ่อนและคอลัมน์ความกว้าง 0' },
+                              { on: excelCleanOptions.clearFormatting, title: 'Clear Formatting ส่วนเกินนอกตาราง', desc: 'ล้างเซลล์ว่าง ผสานเซลล์ว่าง และช่วง CF ที่ลามเกินขอบเขตข้อมูล โดยคงเส้นขอบ สี และช่องว่างในตารางครบ 100%' },
+                              { on: excelCleanOptions.unhideRows, title: 'ปลด Hide ทุกแถว (Unhide Rows)', desc: 'แสดงแถวที่ถูกซ่อน แถวความสูง 0 และกลุ่มแถวที่ยุบไว้ทั้งหมด' },
+                              { on: excelCleanOptions.unhideColumns, title: 'ปลด Hide ทุกคอลัมน์ (Unhide Columns)', desc: 'แสดงคอลัมน์ที่ถูกซ่อน คอลัมน์ความกว้าง 0 และกลุ่มคอลัมน์ที่ยุบไว้' },
                               { on: excelCleanOptions.unhideSheets, title: 'แสดงชีตทั้งหมด (Unhide Sheets)', desc: 'ปลดซ่อนทั้งชีตแบบ Hidden และ VeryHidden' },
-                              { on: excelCleanOptions.resetUsedRange, title: 'ปรับขอบเขตข้อมูล (Reset Used Range)', desc: 'ลดพื้นที่ใช้งานส่วนเกินเพื่อให้เปิดไฟล์ได้เร็วขึ้น' },
-                              { on: true, title: 'คงข้อมูล สูตร และโครงสร้างครบถ้วน', desc: 'ไม่แตะค่าข้อมูล สูตรคำนวณ (<f>) และสไตล์ของข้อมูลจริง' },
+                              { on: excelCleanOptions.clearAutoFilters, title: 'ล้างตัวกรองที่ซ่อนแถว (Clear AutoFilter)', desc: 'เคลียร์เงื่อนไขกรองที่ค้างอยู่เพื่อให้แถวที่ปลดซ่อนไม่กลับมาซ่อนอีก (คงปุ่มกรองไว้)' },
+                              { on: excelCleanOptions.resetUsedRange, title: 'ปรับขอบเขตข้อมูล (Reset Used Range)', desc: 'รีเซ็ต Used Range และขอบเขต AutoFilter ให้พอดีกับข้อมูลจริง' },
+                              { on: excelCleanOptions.cleanBrokenDefinedNames, title: 'ลบชื่ออ้างอิงเสีย (#REF! Names)', desc: 'กำจัด Defined Names ที่เสีย (#REF!) ช่วยลดอาการไฟล์ช้าและเตือนซ้ำ' },
+                              { on: true, title: 'คงข้อมูล สูตร และรูปแบบในตาราง 100%', desc: 'ไม่แตะค่าข้อมูล สูตรคำนวณ (<f>) เส้นขอบ สีพื้นหลัง และเซลล์ผสานในตารางจริง' },
                             ].map((item, idx) => (
                               <div
                                 key={idx}
@@ -5350,8 +5352,8 @@ export default function PdfTools() {
                               { label: 'ชีตที่ปลดซ่อน', val: excelCleanResult.unhiddenSheets },
                               { label: 'แถวที่ปลดซ่อน', val: excelCleanResult.unhiddenRows },
                               { label: 'คอลัมน์ที่ปลดซ่อน', val: excelCleanResult.unhiddenCols },
-                              { label: 'เซลล์ว่างที่ล้าง', val: excelCleanResult.clearedCells },
-                              { label: 'แถวว่างที่ลบ', val: excelCleanResult.removedEmptyRows },
+                              { label: 'เซลล์ส่วนเกินที่ล้าง', val: excelCleanResult.clearedCells },
+                              { label: 'แถวว่างท้ายชีตที่ลบ', val: excelCleanResult.removedEmptyRows },
                             ].map((stat, i) => (
                               <div key={i} className="p-3 rounded-2xl bg-slate-50 border border-slate-200/80">
                                 <div className="text-lg font-extrabold font-mono text-teal-700">{stat.val.toLocaleString()}</div>
@@ -5359,6 +5361,35 @@ export default function PdfTools() {
                               </div>
                             ))}
                           </div>
+
+                          {/* Extra Cleanup Badges (Filters / Merges / CF / Broken Names) */}
+                          {(excelCleanResult.clearedFilters > 0 ||
+                            excelCleanResult.removedEmptyMerges > 0 ||
+                            excelCleanResult.trimmedCfRules > 0 ||
+                            excelCleanResult.removedBrokenNames > 0) && (
+                            <div className="flex flex-wrap gap-2 text-[11px] font-semibold">
+                              {excelCleanResult.clearedFilters > 0 && (
+                                <span className="px-2.5 py-1 rounded-full bg-teal-50 text-teal-800 border border-teal-200">
+                                  ล้างตัวกรอง AutoFilter: <strong className="font-mono">{excelCleanResult.clearedFilters.toLocaleString()}</strong>
+                                </span>
+                              )}
+                              {excelCleanResult.removedEmptyMerges > 0 && (
+                                <span className="px-2.5 py-1 rounded-full bg-sky-50 text-sky-800 border border-sky-200">
+                                  ลบ Merge ว่างส่วนเกิน: <strong className="font-mono">{excelCleanResult.removedEmptyMerges.toLocaleString()}</strong>
+                                </span>
+                              )}
+                              {excelCleanResult.trimmedCfRules > 0 && (
+                                <span className="px-2.5 py-1 rounded-full bg-indigo-50 text-indigo-800 border border-indigo-200">
+                                  ตัดช่วง CF/Validation เกินจริง: <strong className="font-mono">{excelCleanResult.trimmedCfRules.toLocaleString()}</strong>
+                                </span>
+                              )}
+                              {excelCleanResult.removedBrokenNames > 0 && (
+                                <span className="px-2.5 py-1 rounded-full bg-amber-50 text-amber-800 border border-amber-200">
+                                  ลบชื่อเสีย #REF!: <strong className="font-mono">{excelCleanResult.removedBrokenNames.toLocaleString()}</strong>
+                                </span>
+                              )}
+                            </div>
+                          )}
 
                           {/* Per-Sheet Table */}
                           <div className="border border-slate-200 rounded-2xl overflow-hidden">
@@ -5385,6 +5416,11 @@ export default function PdfTools() {
                                           {sh.wasHidden && (
                                             <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-bold">
                                               ปลดซ่อนชีต
+                                            </span>
+                                          )}
+                                          {sh.clearedFilters > 0 && (
+                                            <span className="px-1.5 py-0.5 rounded bg-teal-100 text-teal-800 text-[10px] font-bold">
+                                              ล้างตัวกรอง
                                             </span>
                                           )}
                                         </div>
@@ -7521,16 +7557,18 @@ export default function PdfTools() {
               {activeTool === 'excel_clean' && (
                 <div className="space-y-4">
                   <div className="p-4 bg-teal-50 rounded-2xl border border-teal-200 text-xs text-teal-900 leading-relaxed">
-                    ✨ <strong>ล้างรูปแบบ & ปลดซ่อน Excel:</strong> ลบเซลล์ว่างส่วนเกิน ปลดซ่อนแถว/คอลัมน์/ชีต และปรับขอบเขตข้อมูลใหม่โดยคงข้อมูล สูตรคำนวณ และโครงสร้างชีตไว้ครบถ้วน
+                    ✨ <strong>ล้างรูปแบบ & ปลดซ่อน Excel:</strong> ลบเฉพาะเซลล์/รูปแบบส่วนเกินนอกขอบเขตตาราง ปลดซ่อนแถว/คอลัมน์/ชีต ล้างตัวกรองค้าง และลบชื่อเสีย #REF! โดยคงเส้นขอบ สี และสูตรในตารางข้อมูลไว้ครบ 100%
                   </div>
                   <div className="space-y-2">
                     <div className="text-xs font-bold text-slate-800">เลือกการทำงาน</div>
                     {([
-                      { key: 'clearFormatting', label: 'Clear Formatting ลบเซลล์ว่างตกแต่งเกินจำเป็น' },
+                      { key: 'clearFormatting', label: 'Clear Formatting ส่วนเกินนอกขอบเขตตาราง' },
                       { key: 'unhideRows', label: 'ปลด Hide ทุกแถว (Unhide Rows)' },
                       { key: 'unhideColumns', label: 'ปลด Hide ทุกคอลัมน์ (Unhide Columns)' },
                       { key: 'unhideSheets', label: 'แสดงชีตทั้งหมด (Unhide Sheets)' },
+                      { key: 'clearAutoFilters', label: 'ล้างตัวกรองที่ซ่อนแถว (Clear AutoFilters)' },
                       { key: 'resetUsedRange', label: 'ปรับขอบเขตข้อมูล (Reset Used Range)' },
+                      { key: 'cleanBrokenDefinedNames', label: 'ลบชื่ออ้างอิงเสีย (#REF! Defined Names)' },
                     ] as const).map(opt => (
                       <label
                         key={opt.key}
