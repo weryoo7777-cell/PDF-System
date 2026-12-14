@@ -2440,61 +2440,98 @@ export async function reversePdfPages(file: File): Promise<Uint8Array> {
 }
 
 /**
- * 2. Remove Blank Pages (ลบหน้าว่างสีขาวอัตโนมัติ)
+ * 2a. Detect Blank Pages (สแกนตรวจจับหมายเลขหน้าว่างสีขาวล่วงหน้าเพื่อแสดงพรีวิว)
  */
-export async function removeBlankPagesPdf(
+export async function detectBlankPagesPdf(
   file: File,
   pdfjsInstance?: any,
   whiteThreshold = 0.995
-): Promise<{ pdfBytes: Uint8Array; removedPages: number[]; remainingCount: number }> {
+): Promise<{ blankPages: number[]; totalPages: number }> {
   const arrayBuffer = await file.arrayBuffer();
   const pdfjs = pdfjsInstance || (await import('pdfjs-dist'));
   const loadingTask = pdfjs.getDocument({ data: arrayBuffer.slice(0) });
   const pdfjsDoc = await loadingTask.promise;
-  const numPages = pdfjsDoc.numPages;
+  const totalPages = pdfjsDoc.numPages;
+  const blankPages: number[] = [];
 
+  try {
+    for (let pageNum = 1; pageNum <= totalPages; pageNum++) {
+      const page = await pdfjsDoc.getPage(pageNum);
+      const textContent = await page.getTextContent();
+      const hasText = textContent.items.some((item: any) => item.str && item.str.trim().length > 0);
+
+      const viewport = page.getViewport({ scale: 0.5 });
+      const canvas = document.createElement('canvas');
+      canvas.width = viewport.width;
+      canvas.height = viewport.height;
+      const ctx = canvas.getContext('2d');
+
+      let isBlank = false;
+      if (ctx) {
+        await page.render({ canvasContext: ctx, viewport }).promise;
+        const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+        const data = imgData.data;
+        let whitePixels = 0;
+        const totalPixels = canvas.width * canvas.height;
+
+        for (let i = 0; i < data.length; i += 16) {
+          const r = data[i];
+          const g = data[i + 1];
+          const b = data[i + 2];
+          if (r >= 250 && g >= 250 && b >= 250) {
+            whitePixels++;
+          }
+        }
+        const sampledTotal = Math.ceil(totalPixels / 4);
+        const whiteRatio = whitePixels / sampledTotal;
+
+        if (!hasText && whiteRatio >= whiteThreshold) {
+          isBlank = true;
+        }
+      }
+
+      if (isBlank) {
+        blankPages.push(pageNum);
+      }
+    }
+  } finally {
+    try {
+      await pdfjsDoc.destroy?.();
+    } catch {
+      // ignore cleanup error
+    }
+  }
+
+  return { blankPages, totalPages };
+}
+
+/**
+ * 2b. Remove Blank Pages (ลบหน้าว่างสีขาวอัตโนมัติ หรือตามรายการหน้าที่ผู้ใช้ยืนยัน)
+ */
+export async function removeBlankPagesPdf(
+  file: File,
+  pdfjsInstance?: any,
+  whiteThreshold = 0.995,
+  explicitBlankPages?: number[]
+): Promise<{ pdfBytes: Uint8Array; removedPages: number[]; remainingCount: number }> {
+  const arrayBuffer = await file.arrayBuffer();
   const srcDoc = await PDFDocument.load(arrayBuffer);
   const outDoc = await PDFDocument.create();
+  const totalPages = srcDoc.getPageCount();
+
+  let blankSet: Set<number>;
+  if (explicitBlankPages !== undefined) {
+    blankSet = new Set(explicitBlankPages.filter(p => p >= 1 && p <= totalPages));
+  } else {
+    const detected = await detectBlankPagesPdf(file, pdfjsInstance, whiteThreshold);
+    blankSet = new Set(detected.blankPages);
+  }
 
   const removedPages: number[] = [];
   const keepIndices: number[] = [];
 
-  for (let pageNum = 1; pageNum <= numPages; pageNum++) {
-    const page = await pdfjsDoc.getPage(pageNum);
-    const textContent = await page.getTextContent();
-    const hasText = textContent.items.some((item: any) => item.str && item.str.trim().length > 0);
-
-    const viewport = page.getViewport({ scale: 0.5 });
-    const canvas = document.createElement('canvas');
-    canvas.width = viewport.width;
-    canvas.height = viewport.height;
-    const ctx = canvas.getContext('2d');
-    
-    let isBlank = false;
-    if (ctx) {
-      await page.render({ canvasContext: ctx, viewport }).promise;
-      const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-      const data = imgData.data;
-      let whitePixels = 0;
-      const totalPixels = canvas.width * canvas.height;
-
-      for (let i = 0; i < data.length; i += 16) {
-        const r = data[i];
-        const g = data[i + 1];
-        const b = data[i + 2];
-        if (r >= 250 && g >= 250 && b >= 250) {
-          whitePixels++;
-        }
-      }
-      const sampledTotal = Math.ceil(totalPixels / 4);
-      const whiteRatio = whitePixels / sampledTotal;
-
-      if (!hasText && whiteRatio >= whiteThreshold) {
-        isBlank = true;
-      }
-    }
-
-    if (isBlank) {
+  for (let pageNum = 1; pageNum <= totalPages; pageNum++) {
+    if (blankSet.has(pageNum)) {
       removedPages.push(pageNum);
     } else {
       keepIndices.push(pageNum - 1);
