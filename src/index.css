@@ -126,10 +126,10 @@ html, body, #root {
    ============================================================ */
 /* การ์ดที่ลอยตามเมาส์ (โคลนบน body) */
 .qs-sort-floating {
-  opacity: 0.85 !important;
+  opacity: 0.92 !important;
   scale: 1.05;
   rotate: 2deg;
-  box-shadow: 0 28px 40px -14px rgba(15, 23, 42, 0.38), 0 0 0 2px rgba(239, 68, 68, 0.6) !important;
+  box-shadow: 0 28px 40px -14px rgba(15, 23, 42, 0.36), 0 0 0 2px rgba(168, 85, 247, 0.45) !important;
   cursor: grabbing !important;
   z-index: 9999 !important;
   pointer-events: none;
@@ -137,9 +137,9 @@ html, body, #root {
 }
 /* ช่องปลายทางที่การ์ดจะลงไป */
 .qs-sort-ghost {
-  background-color: rgba(254, 242, 242, 0.75) !important;
-  border: 2px dashed #ef4444 !important;
-  box-shadow: inset 0 0 18px rgba(239, 68, 68, 0.18) !important;
+  background-color: rgba(243, 232, 255, 0.55) !important;
+  border: 2px dashed #a855f7 !important;
+  box-shadow: inset 0 0 18px rgba(168, 85, 247, 0.16) !important;
   translate: none !important;
 }
 .qs-sort-ghost > * {
@@ -278,7 +278,7 @@ body.qs-sort-grabbing * {
 }
 /* เลือกการ์ดก่อนเริ่มลาก: ใส่กรอบเส้นประ ให้ภาพลากของเบราว์เซอร์ติดกรอบ + ไม่มี tooltip/ปุ่ม */
 .pdf-file-card.is-chosen {
-  border: 1px dashed #f19a95 !important;
+  border: 1.5px dashed #c084fc !important;
 }
 .pdf-file-card.is-chosen .pdf-file-card__actions,
 .pdf-file-card.is-chosen .pdf-file-card__tip {
@@ -288,8 +288,8 @@ body.qs-sort-grabbing * {
 /* การ์ดต้นทางที่ค้างในแถว = ช่องว่างที่จะวาง */
 .pdf-file-card.is-placeholder,
 .pdf-add-card.is-placeholder {
-  background: transparent !important;
-  border: 1px dashed #e0524a !important;
+  background: rgba(243, 232, 255, 0.35) !important;
+  border: 2px dashed #a855f7 !important;
   border-radius: 8px;
 }
 .pdf-file-card.is-placeholder > *,
@@ -326,13 +326,13 @@ body.qs-sort-grabbing * {
 }
 .sortable-page-card.is-chosen,
 .organize-add-card.is-chosen {
-  border: 1.5px dashed #38bdf8 !important;
+  border: 1.5px dashed #c084fc !important;
 }
 .sortable-page-card.is-placeholder,
 .organize-add-card.is-placeholder {
-  background: rgba(224, 242, 254, 0.35) !important;
-  border: 2px dashed #0284c7 !important;
-  box-shadow: inset 0 0 18px rgba(14, 165, 233, 0.16) !important;
+  background: rgba(243, 232, 255, 0.38) !important;
+  border: 2px dashed #a855f7 !important;
+  box-shadow: inset 0 0 18px rgba(168, 85, 247, 0.16) !important;
   translate: none !important;
 }
 .sortable-page-card.is-placeholder > *,
@@ -345,7 +345,7 @@ body.qs-sort-grabbing * {
   opacity: 0.92 !important;
   scale: 1.05;
   rotate: 2deg;
-  box-shadow: 0 28px 42px -12px rgba(15, 23, 42, 0.36), 0 0 0 2px rgba(14, 165, 233, 0.55) !important;
+  box-shadow: 0 28px 42px -12px rgba(15, 23, 42, 0.36), 0 0 0 2px rgba(168, 85, 247, 0.45) !important;
   cursor: grabbing !important;
   z-index: 9999 !important;
   pointer-events: none;

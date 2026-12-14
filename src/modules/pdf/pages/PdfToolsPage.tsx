@@ -206,6 +206,20 @@ const THEME_PALETTES: Record<ToolTheme, ThemePalette> = {
   },
 };
 
+const UNIFIED_SOFT_PURPLE_THEME: ThemePalette = {
+  gradient: 'from-purple-400 to-violet-400',
+  headerBg: 'from-purple-50/85 via-violet-50/40 to-white',
+  softBg: 'bg-purple-50/55',
+  iconBox: 'bg-gradient-to-br from-purple-300 to-violet-400 text-white shadow-sm shadow-purple-200/80',
+  activeNav: 'bg-purple-50 text-purple-900 border-purple-200/90 font-bold shadow-2xs',
+  border: 'border-purple-200/90',
+  hoverBorder: 'hover:border-purple-300',
+  text: 'text-purple-700',
+  btn: 'bg-gradient-to-r from-purple-400 to-violet-400 hover:from-purple-500 hover:to-violet-500 text-white shadow-sm shadow-purple-200/80',
+  pill: 'bg-purple-50/95 text-purple-700 border-purple-200/80',
+  ring: 'focus:border-purple-400 focus:ring-purple-400/20',
+};
+
 interface ToolMeta {
   id: ToolType;
   category: ToolCategory;
@@ -1172,6 +1186,7 @@ export default function PdfTools() {
   const isMergeFilesMode = activeTool === 'merge' && mergeMode === 'files';
   const isMergePagesMode = activeTool === 'merge' && mergeMode === 'pages';
   const loadedOrganizeFilesRef = useRef<File[]>([]);
+  const organizeDocPagesCountRef = useRef(0);
   // If no toolId is in the URL (/tools/pdf), viewMode defaults to 'hub' (หน้าหลักตามรูปภาพ)
   const viewMode: 'workspace' | 'hub' = validTool ? 'workspace' : 'hub';
 
@@ -1964,7 +1979,9 @@ export default function PdfTools() {
     [activeTool]
   );
 
-  const activeTheme = THEME_PALETTES[currentToolMeta.theme];
+  // ใช้โทนสีม่วงอ่อนพาสเทลเดียวกันทุกฟังก์ชัน (ทั้งก่อนและหลังเพิ่มไฟล์)
+  const activeTheme = UNIFIED_SOFT_PURPLE_THEME;
+  organizeDocPagesCountRef.current = organizeDocPages.length;
 
   const hubFilteredTools = useMemo(() => {
     const q = toolSearch.trim().toLowerCase();
@@ -2002,7 +2019,7 @@ export default function PdfTools() {
         prevLoaded.length === files.length &&
         prevLoaded.every((f, idx) => files[idx] === f);
 
-      if (isUnchanged && organizeDocPages.length > 0) {
+      if (isUnchanged && organizeDocPagesCountRef.current > 0) {
         return;
       }
 
@@ -2057,7 +2074,7 @@ export default function PdfTools() {
         }
       };
       initOrganize();
-    } else if (!isMergePagesMode || files.length === 0) {
+    } else if (activeTool !== 'merge' || files.length === 0) {
       loadedOrganizeFilesRef.current = [];
       setOrganizeAddSlotIndex(null);
       setOrganizeDocPages([]);
@@ -2066,7 +2083,7 @@ export default function PdfTools() {
     return () => {
       isCancelled = true;
     };
-  }, [isMergePagesMode, files]);
+  }, [activeTool, isMergePagesMode, files]);
 
   const switchTool = (tool: ToolType) => {
     const resolvedTool: ToolType = tool === 'organize' ? 'merge' : tool;
@@ -3347,9 +3364,38 @@ export default function PdfTools() {
     const newHist = pushHistory(organizeHistory, updated);
     setOrganizeDocPages(updated);
     setOrganizeHistory(newHist);
+    setNumPages(updated.length);
     if (mode === 'insert' && newPages.length > 0 && organizeAddSlotIndex !== null && targetSlot <= organizeAddSlotIndex) {
       const shifted = organizeAddSlotIndex + newPages.length;
       setOrganizeAddSlotIndex(shifted >= updated.length ? null : shifted);
+    }
+
+    // ซิงค์ไฟล์ PDF ที่แทรกจากโหมด "รวมเป็นหน้า" เข้าไปใน `files` ด้วย เพื่อให้สลับไปโหมด "รวมเป็นไฟล์" แล้วแสดงครบและไม่หายเมื่อกลับมา
+    if (activeTool === 'merge' && newPages.length > 0) {
+      const seenDocIds = new Set<string>();
+      const addedPdfFiles: File[] = [];
+      for (const page of newPages) {
+        if (seenDocIds.has(page.sourceDocumentId)) continue;
+        seenDocIds.add(page.sourceDocumentId);
+        const regDoc = documentRegistry.getDocument(page.sourceDocumentId);
+        if (regDoc?.file && isPdfFile(regDoc.file)) {
+          addedPdfFiles.push(regDoc.file);
+        }
+      }
+      if (addedPdfFiles.length > 0) {
+        const nextFiles = [...files];
+        let changed = false;
+        for (const f of addedPdfFiles) {
+          if (!nextFiles.includes(f)) {
+            nextFiles.push(f);
+            changed = true;
+          }
+        }
+        if (changed) {
+          loadedOrganizeFilesRef.current = nextFiles;
+          setFiles(nextFiles);
+        }
+      }
     }
   };
 
@@ -4523,15 +4569,15 @@ export default function PdfTools() {
                 <div className={`w-full ${activeTool === 'compare_pdf' && compareResult ? 'max-w-7xl' : 'max-w-5xl'} mx-auto space-y-5`}>
                   {/* CASE 1: Merge PDF Visual Thumbnail Card Gallery — โหมดรวมเป็นไฟล์ PDF */}
                   {isMergeFilesMode && (
-                    <div className="bg-[#f5f4f9] border border-slate-200/90 rounded-3xl p-5 md:p-6">
-                      <div className="flex flex-wrap items-center justify-between gap-3 mb-5 pb-3.5 border-b border-slate-200/80">
-                        <div className="flex items-center gap-2.5">
+                    <div className="bg-[#f5f4f9] border border-purple-200/70 rounded-3xl p-5 md:p-6">
+                      <div className="flex flex-wrap items-center justify-between gap-3 mb-5 pb-3.5 border-b border-purple-200/50">
+                        <div className="flex items-center gap-2.5 flex-wrap">
                           <span className="text-xs md:text-sm font-extrabold text-slate-800">
                             พรีวิวลำดับไฟล์ PDF ที่จะนำมารวมกัน ({files.length} ไฟล์)
                           </span>
-                          <span className={`text-[11px] font-bold px-2.5 py-0.5 rounded-full border border-rose-200 bg-rose-50 text-rose-700 flex items-center gap-1`}>
+                          <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full border border-purple-200 bg-purple-50 text-purple-700 flex items-center gap-1">
                             <Move size={12} />
-                            <span>ลากการ์ดเพื่อสลับลำดับแทนที่กันได้ทันที</span>
+                            <span>ลากการ์ดเพื่อสลับลำดับได้ทันที</span>
                           </span>
                         </div>
                         <div className="flex items-center gap-2">
@@ -4539,9 +4585,9 @@ export default function PdfTools() {
                             type="button"
                             onClick={() => sortFilesAlphabetically(true)}
                             title="เรียงตามชื่อไฟล์ ก-ฮ / A-Z"
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 rounded-xl text-xs font-semibold shadow-2xs transition-all cursor-pointer"
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white hover:bg-purple-50 text-slate-700 border border-purple-200/80 rounded-xl text-xs font-semibold shadow-2xs transition-all cursor-pointer"
                           >
-                            <ArrowUpDown size={13} className="text-rose-500" />
+                            <ArrowUpDown size={13} className="text-purple-500" />
                             <span>เรียงตามชื่อ A-Z</span>
                           </button>
                           <span className="text-xs text-slate-400">|</span>
@@ -4574,9 +4620,9 @@ export default function PdfTools() {
                                         mergeAddInputRef.current?.click();
                                       }
                                     }}
-                                    className="pdf-merge-item pdf-add-card sortable-file-card group w-[198px] h-[244px] bg-white/70 hover:bg-white rounded-lg p-4 border border-dashed border-rose-300/80 hover:border-rose-500 transition-colors duration-200 flex flex-col items-center justify-center cursor-pointer select-none"
+                                    className="pdf-merge-item pdf-add-card sortable-file-card group w-[198px] h-[244px] bg-white/75 hover:bg-white rounded-lg p-4 border-2 border-dashed border-purple-300/80 hover:border-purple-400 transition-colors duration-200 flex flex-col items-center justify-center cursor-pointer select-none"
                                   >
-                                    <div className="w-14 h-14 rounded-2xl bg-rose-50 text-rose-600 border border-rose-200 flex items-center justify-center mb-3 group-hover:scale-105 transition-transform">
+                                    <div className="w-14 h-14 rounded-2xl bg-purple-50 text-purple-500 border border-purple-200 flex items-center justify-center mb-3 group-hover:scale-105 transition-transform">
                                       <Plus size={24} aria-hidden="true" />
                                     </div>
                                     <span className="text-xs font-extrabold text-slate-800">เพิ่มไฟล์ PDF</span>
@@ -4612,8 +4658,8 @@ export default function PdfTools() {
 
                   {/* CASE 2: Images to PDF Visual Card Grid */}
                   {activeTool === 'img_to_pdf' && (
-                    <div className="bg-[#EEF1F6] border border-slate-200/90 rounded-3xl p-5 md:p-6 shadow-inner">
-                      <div className="flex flex-wrap items-center justify-between gap-3 mb-5 pb-3.5 border-b border-slate-200/80">
+                    <div className="bg-[#f5f4f9] border border-purple-200/70 rounded-3xl p-5 md:p-6">
+                      <div className="flex flex-wrap items-center justify-between gap-3 mb-5 pb-3.5 border-b border-purple-200/50">
                         <span className="text-xs md:text-sm font-extrabold text-slate-800">
                           พรีวิวลำดับรูปภาพที่จะแปลงเป็นหน้า PDF ({files.length} ภาพ)
                         </span>
@@ -4636,8 +4682,8 @@ export default function PdfTools() {
                         })()}
 
                         {/* Add More Images Card */}
-                        <label className="no-drag group bg-white/60 hover:bg-white rounded-2xl p-5 border-2 border-dashed border-teal-300/80 hover:border-teal-500 transition-all duration-200 flex flex-col items-center justify-center min-h-[276px] cursor-pointer shadow-2xs hover:shadow-md">
-                          <div className="w-14 h-14 rounded-2xl bg-teal-50 text-teal-600 border border-teal-200 flex items-center justify-center mb-3 group-hover:scale-105 transition-transform">
+                        <label className="no-drag group bg-white/75 hover:bg-white rounded-2xl p-5 border-2 border-dashed border-purple-300/80 hover:border-purple-400 transition-all duration-200 flex flex-col items-center justify-center min-h-[276px] cursor-pointer shadow-2xs hover:shadow-md">
+                          <div className="w-14 h-14 rounded-2xl bg-purple-50 text-purple-500 border border-purple-200 flex items-center justify-center mb-3 group-hover:scale-105 transition-transform">
                             <Plus size={24} aria-hidden="true" />
                           </div>
                           <span className="text-xs font-extrabold text-slate-800">เพิ่มรูปภาพต่อท้าย</span>
@@ -5032,15 +5078,15 @@ export default function PdfTools() {
 
                   {/* CASE 3.5: Organize / Merge By Page Visual Workspace — โหมดรวมเป็นหน้า PDF */}
                   {isMergePagesMode && (
-                    <div className="bg-[#EEF1F6] border border-slate-200/90 rounded-3xl p-5 md:p-6 shadow-inner">
+                    <div className="bg-[#f5f4f9] border border-purple-200/70 rounded-3xl p-5 md:p-6">
                       {/* Top Action Bar for Organize PDF */}
-                      <div className="flex flex-wrap items-center justify-between gap-3 mb-5 pb-3.5 border-b border-slate-200/80">
+                      <div className="flex flex-wrap items-center justify-between gap-3 mb-5 pb-3.5 border-b border-purple-200/50">
                         <div className="flex items-center gap-2.5 flex-wrap">
                           <span className="text-xs md:text-sm font-extrabold text-slate-900 flex items-center gap-2">
-                            <Layers size={17} className="text-sky-600" />
+                            <Layers size={17} className="text-purple-500" />
                             <span>จัดเรียงและแทรกหน้าเอกสาร ({organizeDocPages.length} หน้า)</span>
                           </span>
-                          <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-sky-100 text-sky-800 border border-sky-200 flex items-center gap-1">
+                          <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-purple-50 text-purple-700 border border-purple-200 flex items-center gap-1">
                             <GripVertical size={12} />
                             <span>ลากการ์ดเพื่อสลับตำแหน่งได้อย่างอิสระ</span>
                           </span>
@@ -5101,7 +5147,7 @@ export default function PdfTools() {
                                 targetSlot: organizeDocPages.length,
                               });
                             }}
-                            className="text-xs px-3.5 py-1.5 bg-sky-600 hover:bg-sky-700 text-white rounded-xl font-bold flex items-center gap-1.5 transition-colors cursor-pointer shadow-xs"
+                            className="text-xs px-3.5 py-1.5 bg-gradient-to-r from-purple-400 to-violet-400 hover:from-purple-500 hover:to-violet-500 text-white rounded-xl font-bold flex items-center gap-1.5 transition-colors cursor-pointer shadow-xs"
                           >
                             <Plus size={14} /> แทรกหน้าใหม่
                           </button>
@@ -5111,7 +5157,7 @@ export default function PdfTools() {
                       {/* Organize Page Grid */}
                       {isInitializingOrganize ? (
                         <div className="text-slate-500 text-xs py-16 flex items-center justify-center gap-2 font-bold">
-                          <RefreshCw size={18} className="animate-spin text-sky-600" />
+                          <RefreshCw size={18} className="animate-spin text-purple-500" />
                           <span>กำลังอ่านไฟล์และสร้างภาพพรีวิวหน้าเอกสาร...</span>
                         </div>
                       ) : organizeDocPages.length === 0 ? (
@@ -5150,9 +5196,9 @@ export default function PdfTools() {
                                           });
                                         }
                                       }}
-                                      className="pdf-organize-item organize-add-card group bg-white/60 hover:bg-white rounded-2xl p-5 border-2 border-dashed border-sky-300/80 hover:border-sky-500 transition-colors duration-200 flex flex-col items-center justify-center min-h-[276px] cursor-pointer select-none shadow-2xs hover:shadow-md"
+                                      className="pdf-organize-item organize-add-card group bg-white/75 hover:bg-white rounded-2xl p-5 border-2 border-dashed border-purple-300/80 hover:border-purple-400 transition-colors duration-200 flex flex-col items-center justify-center min-h-[276px] cursor-pointer select-none shadow-2xs hover:shadow-md"
                                     >
-                                      <div className="w-14 h-14 rounded-2xl bg-sky-50 text-sky-600 border border-sky-200 flex items-center justify-center mb-3 group-hover:scale-105 transition-transform">
+                                      <div className="w-14 h-14 rounded-2xl bg-purple-50 text-purple-500 border border-purple-200 flex items-center justify-center mb-3 group-hover:scale-105 transition-transform">
                                         <Plus size={24} aria-hidden="true" />
                                       </div>
                                       <span className="text-xs font-extrabold text-slate-800">แทรกหน้าใหม่</span>
@@ -5166,18 +5212,18 @@ export default function PdfTools() {
                                   <div
                                     key={pageItem.id}
                                     data-page-id={pageItem.id}
-                                    className="pdf-organize-item sortable-page-card group relative transition-colors duration-200 bg-white rounded-2xl p-4 sm:p-5 flex flex-col items-center select-none border border-white hover:border-sky-300 shadow-[0_2px_12px_rgba(15,23,42,0.06)] hover:shadow-[0_8px_24px_rgba(14,165,233,0.18)] cursor-grab active:cursor-grabbing"
+                                    className="pdf-organize-item sortable-page-card group relative transition-colors duration-200 bg-white rounded-2xl p-4 sm:p-5 flex flex-col items-center select-none border border-white hover:border-purple-300 shadow-[0_2px_12px_rgba(15,23,42,0.06)] hover:shadow-[0_8px_24px_rgba(168,85,247,0.16)] cursor-grab active:cursor-grabbing"
                                   >
                                     {/* Header: Sequence Badge & Action Buttons */}
                                     <div className="w-full flex items-center justify-between mb-2.5">
                                       <div className="flex items-center gap-1.5">
                                         <span
-                                          className="live-slot-badge inline-flex items-center justify-center font-mono font-extrabold text-xs px-2.5 py-0.5 rounded-lg bg-sky-600 text-white shadow-xs"
+                                          className="live-slot-badge inline-flex items-center justify-center font-mono font-extrabold text-xs px-2.5 py-0.5 rounded-lg bg-purple-400 text-white shadow-xs"
                                           title={`ลำดับที่ ${slotIndex + 1} ในไฟล์ส่งออก`}
                                         >
                                           <span className="hidden">#{slotIndex + 1}</span>
                                         </span>
-                                        <span className="text-slate-400 group-hover:text-sky-600 transition-colors" title="ลากเพื่อย้ายตำแหน่ง">
+                                        <span className="text-slate-400 group-hover:text-purple-500 transition-colors" title="ลากเพื่อย้ายตำแหน่ง">
                                           <GripVertical size={14} />
                                         </span>
                                       </div>
@@ -5192,7 +5238,7 @@ export default function PdfTools() {
                                             rotateOrganizePage(pageItem.id, 90);
                                           }}
                                           title="หมุน 90° ตามเข็ม"
-                                          className="p-1 rounded-lg hover:bg-sky-50 text-slate-400 hover:text-sky-600 cursor-pointer"
+                                          className="p-1 rounded-lg hover:bg-purple-50 text-slate-400 hover:text-purple-600 cursor-pointer"
                                         >
                                           <RotateCw size={13} />
                                         </button>
@@ -5207,7 +5253,7 @@ export default function PdfTools() {
                                           }}
                                           title="ดูภาพขยายหน้านี้"
                                           aria-label={`ดูภาพขยายหน้านี้ ลำดับที่ ${slotIndex + 1}`}
-                                          className="p-1 rounded-lg bg-slate-100 hover:bg-sky-100 text-slate-600 hover:text-sky-700 transition-colors cursor-pointer"
+                                          className="p-1 rounded-lg bg-slate-100 hover:bg-purple-100 text-slate-600 hover:text-purple-700 transition-colors cursor-pointer"
                                         >
                                           <ZoomIn size={13} />
                                         </button>
@@ -5224,7 +5270,7 @@ export default function PdfTools() {
                                             });
                                           }}
                                           title="แทรกหน้าใหม่ต่อจากหน้านี้"
-                                          className="p-1 rounded-lg bg-slate-100 hover:bg-sky-100 text-slate-600 hover:text-sky-700 transition-colors cursor-pointer"
+                                          className="p-1 rounded-lg bg-slate-100 hover:bg-purple-100 text-slate-600 hover:text-purple-700 transition-colors cursor-pointer"
                                         >
                                           <Plus size={13} />
                                         </button>
@@ -5298,7 +5344,7 @@ export default function PdfTools() {
 
                                     {/* Footer / Description */}
                                     <div className="mt-3 text-center w-full px-1">
-                                      <p className="text-xs font-bold text-sky-800">
+                                      <p className="text-xs font-bold text-purple-800">
                                         ลำดับที่ #{slotIndex + 1}
                                       </p>
                                       <p className="text-[10px] font-medium text-slate-500 mt-0.5 truncate" title={pageItem.label}>
@@ -5799,8 +5845,8 @@ export default function PdfTools() {
                     activeTool !== 'compare_pdf' &&
                     !isImageFile(files[0]) &&
                     (activeTool !== 'unlock' || unlockedPreviewFile !== null) && (
-                    <div className="bg-[#EEF1F6] border border-slate-200/90 rounded-3xl p-5 md:p-6 shadow-inner">
-                      <div className="flex flex-wrap items-center justify-between gap-3 mb-5 pb-3.5 border-b border-slate-200/80">
+                    <div className="bg-[#f5f4f9] border border-purple-200/70 rounded-3xl p-5 md:p-6">
+                      <div className="flex flex-wrap items-center justify-between gap-3 mb-5 pb-3.5 border-b border-purple-200/50">
                         <div className="flex items-center gap-2.5 flex-wrap">
                           <span className="text-xs md:text-sm font-extrabold text-slate-900">
                             พรีวิวเอกสาร: {(unlockedPreviewFile || files[0]).name} ({numPages || 0} หน้า)
@@ -6209,7 +6255,7 @@ export default function PdfTools() {
 
                   {/* Converted Images Output Gallery (For PDF to Images) */}
                   {activeTool === 'pdf_to_img' && p2iImages.length > 0 && (
-                    <div className="bg-[#EEF1F6] border border-slate-200/90 rounded-3xl p-5 md:p-6 shadow-inner">
+                    <div className="bg-[#f5f4f9] border border-purple-200/70 rounded-3xl p-5 md:p-6">
                       <div className="flex justify-between items-center mb-5 pb-3.5 border-b border-slate-200/80">
                         <h4 className="font-extrabold text-slate-900 text-xs md:text-sm flex items-center gap-1.5">
                           <CheckCircle2 size={16} className="text-emerald-600" aria-hidden="true" />
@@ -6302,12 +6348,12 @@ export default function PdfTools() {
                         onClick={() => setMergeMode('files')}
                         className={`p-3 rounded-2xl border text-left transition-all cursor-pointer flex flex-col gap-1 ${
                           mergeMode === 'files'
-                            ? 'bg-sky-50 border-sky-500 text-sky-950 ring-1 ring-sky-500 shadow-xs'
+                            ? 'bg-purple-50 border-purple-400 text-purple-950 ring-1 ring-purple-400 shadow-xs'
                             : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50 hover:border-slate-300'
                         }`}
                       >
                         <div className="flex items-center gap-1.5 font-extrabold text-xs">
-                          <Layers size={14} className={mergeMode === 'files' ? 'text-sky-600' : 'text-slate-400'} />
+                          <Layers size={14} className={mergeMode === 'files' ? 'text-purple-500' : 'text-slate-400'} />
                           <span>รวมเป็นไฟล์</span>
                         </div>
                         <span className="text-[10px] leading-snug opacity-80">
@@ -6320,12 +6366,12 @@ export default function PdfTools() {
                         onClick={() => setMergeMode('pages')}
                         className={`p-3 rounded-2xl border text-left transition-all cursor-pointer flex flex-col gap-1 ${
                           mergeMode === 'pages'
-                            ? 'bg-sky-50 border-sky-500 text-sky-950 ring-1 ring-sky-500 shadow-xs'
+                            ? 'bg-purple-50 border-purple-400 text-purple-950 ring-1 ring-purple-400 shadow-xs'
                             : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50 hover:border-slate-300'
                         }`}
                       >
                         <div className="flex items-center gap-1.5 font-extrabold text-xs">
-                          <ArrowUpDown size={14} className={mergeMode === 'pages' ? 'text-sky-600' : 'text-slate-400'} />
+                          <ArrowUpDown size={14} className={mergeMode === 'pages' ? 'text-purple-500' : 'text-slate-400'} />
                           <span>รวมเป็นหน้า</span>
                         </div>
                         <span className="text-[10px] leading-snug opacity-80">
@@ -6354,9 +6400,9 @@ export default function PdfTools() {
                   {/* ตัวเลือกและข้อมูลของโหมด: รวมเป็นหน้า PDF (ฟังก์ชันจัดเรียง PDF เดิม) */}
                   {mergeMode === 'pages' && (
                     <div className="space-y-4 pt-2 border-t border-slate-100">
-                      <div className="p-3.5 bg-sky-50/70 border border-sky-100 rounded-2xl space-y-1.5">
-                        <p className="font-extrabold text-sky-950 flex items-center gap-1.5 text-xs">
-                          <GripHorizontal size={14} className="text-sky-600" /> รวมและจัดเรียงทีละหน้าได้อิสระ
+                      <div className={`p-3.5 ${activeTheme.softBg} border ${activeTheme.border} rounded-2xl space-y-1.5`}>
+                        <p className="font-extrabold text-purple-950 flex items-center gap-1.5 text-xs">
+                          <GripHorizontal size={14} className="text-purple-500" /> รวมและจัดเรียงทีละหน้าได้อิสระ
                         </p>
                         <p className="text-slate-600 text-[11px] leading-relaxed">
                           ลากการ์ดหน้าเอกสารเพื่อสลับลำดับ ลบ หมุน หรือใช้ปุ่ม + เพื่อแทรกหน้า PDF และรูปภาพใหม่ได้ทันที
@@ -6366,7 +6412,7 @@ export default function PdfTools() {
                       {/* Document & Page Count Summary */}
                       <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl flex items-center justify-between">
                         <span className="font-semibold text-slate-600">จำนวนหน้ารวมในเอกสาร</span>
-                        <span className="font-mono font-extrabold text-sm text-sky-700">{organizeDocPages.length} หน้า</span>
+                        <span className="font-mono font-extrabold text-sm text-purple-700">{organizeDocPages.length} หน้า</span>
                       </div>
 
                       {/* Image Fit Policy Options */}
@@ -6380,7 +6426,7 @@ export default function PdfTools() {
                             onClick={() => setOrganizeImageFitPolicy('fit_a4')}
                             className={`p-2.5 rounded-xl border text-left font-semibold transition-all cursor-pointer ${
                               organizeImageFitPolicy === 'fit_a4'
-                                ? 'bg-sky-50 border-sky-500 text-sky-900 ring-1 ring-sky-500'
+                                ? 'bg-purple-50 border-purple-400 text-purple-900 ring-1 ring-purple-400'
                                 : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
                             }`}
                           >
@@ -6392,7 +6438,7 @@ export default function PdfTools() {
                             onClick={() => setOrganizeImageFitPolicy('original_size')}
                             className={`p-2.5 rounded-xl border text-left font-semibold transition-all cursor-pointer ${
                               organizeImageFitPolicy === 'original_size'
-                                ? 'bg-sky-50 border-sky-500 text-sky-900 ring-1 ring-sky-500'
+                                ? 'bg-purple-50 border-purple-400 text-purple-900 ring-1 ring-purple-400'
                                 : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
                             }`}
                           >
