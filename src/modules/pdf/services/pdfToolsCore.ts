@@ -394,107 +394,1099 @@ export async function addWatermarkToPdf(file: File, options: WatermarkOptions): 
   return await pdfDoc.save();
 }
 
-export async function removeWatermarkFromPdf(file: File, keyword?: string): Promise<{ pdfBytes: Uint8Array; removedCount: number }> {
+// ============================================================================
+// Token-Safe, Byte-Safe PDF Watermark Removal Engine (Thai ToUnicode + Form XObject)
+// ============================================================================
+
+type WmMat6 = [number, number, number, number, number, number];
+
+interface WmPdfToken {
+  kind: 'op' | 'num' | 'name' | 'str' | 'hex' | 'arr' | 'dict';
+  raw: string;
+  start: number;
+  end: number;
+}
+
+interface WmFontDecoder {
+  cmap: Map<number, string> | null;
+  byteLen: 1 | 2;
+  diffMap: Map<number, string> | null;
+  isType0: boolean;
+}
+
+const BUILTIN_WATERMARK_PHRASES = [
+  'confidential',
+  'draft',
+  'watermark',
+  'sample',
+  'cancelled',
+  'canceled',
+  'donotcopy',
+  'forreview',
+  'previewonly',
+  'สำเนาถูกต้อง',
+  'ใช้สำหรับตรวจสอบความถูกต้อง',
+  'ใช้เพื่อตรวจสอบความถูกต้อง',
+  'ใช้สำหรับตรวจสอบเท่านั้น',
+  'ใช้เพื่อตรวจสอบเท่านั้น',
+  'ฉบับร่าง',
+  'ตัวอย่างเอกสาร',
+  'ห้ามทำสำเนา',
+];
+
+function wmNormalizeText(s: string): string {
+  return s
+    .normalize('NFC')
+    .replace(/[\s\u200B-\u200D\uFEFF\u00AD]+/g, '')
+    .toLowerCase();
+}
+
+function wmMulMat(m1: WmMat6, m2: WmMat6): WmMat6 {
+  // PDF row-vector concatenation: m2 * m1 (applies m2 in current CTM m1)
+  return [
+    m2[0] * m1[0] + m2[1] * m1[2],
+    m2[0] * m1[1] + m2[1] * m1[3],
+    m2[2] * m1[0] + m2[3] * m1[2],
+    m2[2] * m1[1] + m2[3] * m1[3],
+    m2[4] * m1[0] + m2[5] * m1[2] + m1[4],
+    m2[4] * m1[1] + m2[5] * m1[3] + m1[5],
+  ];
+}
+
+function wmMatrixAngleDeg(m: WmMat6): number {
+  const rad = Math.atan2(m[1], m[0]);
+  return ((rad * 180) / Math.PI + 360) % 360;
+}
+
+function wmIsDiagonalAngle(angleDeg: number): boolean {
+  // เฉียงชัด (8°–82° ในทุก quadrant) — ไม่นับแนวนอน 0°/180° และแนวตั้ง 90°/270° (หัวตารางแนวตั้ง)
+  const mod90 = ((angleDeg % 90) + 90) % 90;
+  return mod90 >= 8 && mod90 <= 82;
+}
+
+function wmMatrixScale(m: WmMat6): number {
+  const sx = Math.hypot(m[0], m[1]);
+  const sy = Math.hypot(m[2], m[3]);
+  return Math.max(sx, sy);
+}
+
+function wmBytesToBin(b: Uint8Array): string {
+  let s = '';
+  for (let k = 0; k < b.length; k += 0x8000) {
+    s += String.fromCharCode(...b.subarray(k, k + 0x8000));
+  }
+  return s;
+}
+
+function wmBinToBytes(s: string): Uint8Array {
+  const out = new Uint8Array(s.length);
+  for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i) & 0xff;
+  return out;
+}
+
+function wmDecompressStream(stream: any): { text: string; isFlated: boolean } | null {
+  try {
+    const filterObj = stream.dict?.get?.(PDFName.of('Filter'));
+    const filterStr = filterObj ? filterObj.toString() : '';
+    const isFlated = filterStr.includes('FlateDecode');
+    if (stream instanceof PDFRawStream) {
+      try {
+        const decoded = decodePDFRawStream(stream).decode();
+        return { text: wmBytesToBin(decoded), isFlated };
+      } catch {
+        // fallback below
+      }
+    }
+    if (typeof stream.getContents === 'function') {
+      const raw: Uint8Array = stream.getContents();
+      try {
+        const inflated = pako.inflate(raw);
+        return { text: wmBytesToBin(inflated), isFlated: true };
+      } catch {
+        return { text: wmBytesToBin(raw), isFlated: false };
+      }
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function wmDecodeUtf16BeHex(hex: string): string {
+  const clean = hex.replace(/\s+/g, '');
+  if (!clean) return '';
+  const padded = clean.length % 2 === 1 ? clean + '0' : clean;
+  if (padded.length === 2) {
+    return String.fromCharCode(parseInt(padded, 16));
+  }
+  let out = '';
+  for (let i = 0; i + 4 <= padded.length; i += 4) {
+    const u = parseInt(padded.slice(i, i + 4), 16);
+    if (u >= 0xd800 && u <= 0xdbff && i + 8 <= padded.length) {
+      const low = parseInt(padded.slice(i + 4, i + 8), 16);
+      if (low >= 0xdc00 && low <= 0xdfff) {
+        out += String.fromCodePoint(((u - 0xd800) << 10) + (low - 0xdc00) + 0x10000);
+        i += 4;
+        continue;
+      }
+    }
+    if (u > 0) out += String.fromCharCode(u);
+  }
+  return out;
+}
+
+function wmParseToUnicodeCMap(cmapText: string): { map: Map<number, string>; byteLen: 1 | 2 } {
+  const map = new Map<number, string>();
+  let byteLen: 1 | 2 = 1;
+
+  const csBlocks = cmapText.match(/begincodespacerange([\s\S]*?)endcodespacerange/g) || [];
+  for (const blk of csBlocks) {
+    for (const m of blk.matchAll(/<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>/g)) {
+      if (m[1].length >= 4 || m[2].length >= 4) byteLen = 2;
+    }
+  }
+
+  const charBlocks = cmapText.match(/beginbfchar([\s\S]*?)endbfchar/g) || [];
+  for (const blk of charBlocks) {
+    for (const m of blk.matchAll(/<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>/g)) {
+      if (m[1].length >= 4) byteLen = 2;
+      const code = parseInt(m[1], 16);
+      const text = wmDecodeUtf16BeHex(m[2]);
+      if (text) map.set(code, text);
+    }
+  }
+
+  const rangeBlocks = cmapText.match(/beginbfrange([\s\S]*?)endbfrange/g) || [];
+  for (const blk of rangeBlocks) {
+    // Form 1: <lo> <hi> [<d1> <d2> ...]
+    for (const m of blk.matchAll(/<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>\s*\[([\s\S]*?)\]/g)) {
+      if (m[1].length >= 4 || m[2].length >= 4) byteLen = 2;
+      const lo = parseInt(m[1], 16);
+      const hi = parseInt(m[2], 16);
+      const dests = [...m[3].matchAll(/<([0-9A-Fa-f]+)>/g)];
+      for (let i = 0; i < dests.length && lo + i <= hi; i++) {
+        const text = wmDecodeUtf16BeHex(dests[i][1]);
+        if (text) map.set(lo + i, text);
+      }
+    }
+    // Form 2: <lo> <hi> <dst>
+    for (const m of blk.matchAll(/<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>/g)) {
+      if (m[1].length >= 4 || m[2].length >= 4) byteLen = 2;
+      const lo = parseInt(m[1], 16);
+      const hi = parseInt(m[2], 16);
+      const baseDst = m[3];
+      const baseVal = parseInt(baseDst, 16);
+      const hexLen = Math.max(4, baseDst.length);
+      for (let c = lo; c <= hi && c - lo < 4096; c++) {
+        const dstHex = (baseVal + (c - lo)).toString(16).padStart(hexLen, '0');
+        const text = wmDecodeUtf16BeHex(dstHex);
+        if (text) map.set(c, text);
+      }
+    }
+  }
+
+  return { map, byteLen };
+}
+
+function wmBuildFontDecoders(resources: PDFDict | undefined, ctx: any): Map<string, WmFontDecoder> {
+  const decoders = new Map<string, WmFontDecoder>();
+  if (!resources) return decoders;
+  const fontsObj = resources.lookup(PDFName.of('Font'));
+  if (!(fontsObj instanceof PDFDict)) return decoders;
+
+  for (const [k, v] of fontsObj.entries()) {
+    const fontKey = k.asString(); // e.g. "/F1"
+    const fontDict = ctx.lookup(v);
+    if (!(fontDict instanceof PDFDict)) continue;
+
+    const subtype = fontDict.get(PDFName.of('Subtype'))?.toString() || '';
+    const isType0 = subtype === '/Type0';
+    let cmap: Map<number, string> | null = null;
+    let byteLen: 1 | 2 = isType0 ? 2 : 1;
+
+    try {
+      const toUnicode = fontDict.lookup(PDFName.of('ToUnicode'));
+      if (toUnicode instanceof PDFRawStream) {
+        const dec = wmDecompressStream(toUnicode);
+        if (dec) {
+          const parsed = wmParseToUnicodeCMap(dec.text);
+          if (parsed.map.size > 0) {
+            cmap = parsed.map;
+            byteLen = parsed.byteLen;
+          }
+        }
+      }
+    } catch {
+      // ignore unreadable CMap
+    }
+
+    let diffMap: Map<number, string> | null = null;
+    try {
+      const enc = fontDict.lookup(PDFName.of('Encoding'));
+      if (enc instanceof PDFDict) {
+        const diffs = enc.lookup(PDFName.of('Differences'));
+        if (diffs instanceof PDFArray) {
+          diffMap = new Map<number, string>();
+          let curCode = 0;
+          for (let i = 0; i < diffs.size(); i++) {
+            const item = diffs.lookup(i);
+            if (item instanceof PDFNumber) {
+              curCode = item.asNumber();
+            } else if (item instanceof PDFName) {
+              const gName = item.asString().replace(/^\//, '');
+              const u = unicodeFromGlyphName(gName);
+              if (u) diffMap.set(curCode, u);
+              curCode++;
+            }
+          }
+        }
+      }
+    } catch {
+      // ignore encoding errors
+    }
+
+    decoders.set(fontKey, { cmap, byteLen, diffMap, isType0 });
+  }
+  return decoders;
+}
+
+function wmUnescapePdfLiteral(raw: string): number[] {
+  // raw starts with '(' and ends with ')'
+  const bytes: number[] = [];
+  for (let i = 1; i < raw.length - 1; i++) {
+    const ch = raw.charCodeAt(i);
+    if (ch === 0x5c /* \ */ && i + 1 < raw.length - 1) {
+      i++;
+      const next = raw.charCodeAt(i);
+      if (next === 0x6e /* n */) bytes.push(0x0a);
+      else if (next === 0x72 /* r */) bytes.push(0x0d);
+      else if (next === 0x74 /* t */) bytes.push(0x09);
+      else if (next === 0x62 /* b */) bytes.push(0x08);
+      else if (next === 0x66 /* f */) bytes.push(0x0c);
+      else if (next === 0x0d) {
+        if (i + 1 < raw.length - 1 && raw.charCodeAt(i + 1) === 0x0a) i++;
+      } else if (next === 0x0a) {
+        // line continuation
+      } else if (next >= 0x30 && next <= 0x37) {
+        let oct = raw[i];
+        if (i + 1 < raw.length - 1 && raw.charCodeAt(i + 1) >= 0x30 && raw.charCodeAt(i + 1) <= 0x37) {
+          oct += raw[++i];
+          if (i + 1 < raw.length - 1 && raw.charCodeAt(i + 1) >= 0x30 && raw.charCodeAt(i + 1) <= 0x37) {
+            oct += raw[++i];
+          }
+        }
+        bytes.push(parseInt(oct, 8) & 0xff);
+      } else {
+        bytes.push(next & 0xff);
+      }
+    } else {
+      bytes.push(ch & 0xff);
+    }
+  }
+  return bytes;
+}
+
+function wmDecodeHexToBytes(raw: string): number[] {
+  const hex = raw.slice(1, -1).replace(/\s+/g, '');
+  const padded = hex.length % 2 === 1 ? hex + '0' : hex;
+  const bytes: number[] = [];
+  for (let i = 0; i < padded.length; i += 2) {
+    const v = parseInt(padded.slice(i, i + 2), 16);
+    if (!Number.isNaN(v)) bytes.push(v);
+  }
+  return bytes;
+}
+
+function wmDecodePdfString(token: WmPdfToken, decoder: WmFontDecoder | undefined): string {
+  const bytes = token.kind === 'hex' ? wmDecodeHexToBytes(token.raw) : wmUnescapePdfLiteral(token.raw);
+  if (bytes.length === 0) return '';
+
+  // UTF-16BE BOM
+  if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
+    let out = '';
+    for (let i = 2; i + 1 < bytes.length; i += 2) {
+      out += String.fromCharCode((bytes[i] << 8) | bytes[i + 1]);
+    }
+    return out;
+  }
+
+  if (decoder?.cmap) {
+    let out = '';
+    if (decoder.byteLen === 2) {
+      for (let i = 0; i + 1 < bytes.length; i += 2) {
+        const code = (bytes[i] << 8) | bytes[i + 1];
+        const mapped = decoder.cmap.get(code);
+        if (mapped !== undefined) out += mapped;
+        else if (code >= 0x20 && code <= 0x7e) out += String.fromCharCode(code);
+        else if (code >= 0x0e01 && code <= 0x0e5b) out += String.fromCharCode(code);
+      }
+      if (out.length > 0) return out;
+    } else {
+      for (let i = 0; i < bytes.length; i++) {
+        const code = bytes[i];
+        const mapped = decoder.cmap.get(code);
+        if (mapped !== undefined) out += mapped;
+        else if (code >= 0x20 && code <= 0x7e) out += String.fromCharCode(code);
+      }
+      if (out.length > 0) return out;
+    }
+  }
+
+  if (decoder?.diffMap) {
+    let out = '';
+    for (const b of bytes) {
+      const mapped = decoder.diffMap.get(b);
+      if (mapped !== undefined) out += mapped;
+      else if (b >= 0xa1 && b <= 0xfb) out += String.fromCharCode(0x0e00 + (b - 0xa0));
+      else if (b >= 0x20 && b <= 0x7e) out += String.fromCharCode(b);
+    }
+    return out;
+  }
+
+  // Fallback: ASCII + TIS-620/Windows-874 Thai single-byte mapping (0xA1..0xFB → U+0E01..U+0E5B)
+  let out = '';
+  for (const b of bytes) {
+    if (b >= 0x20 && b <= 0x7e) out += String.fromCharCode(b);
+    else if (b >= 0xa1 && b <= 0xfb) out += String.fromCharCode(0x0e00 + (b - 0xa0));
+  }
+  return out;
+}
+
+function wmBuildExtGStateAlphaMap(resources: PDFDict | undefined, ctx: any): Map<string, { ca: number; CA: number }> {
+  const map = new Map<string, { ca: number; CA: number }>();
+  if (!resources) return map;
+  const extObj = resources.lookup(PDFName.of('ExtGState'));
+  if (!(extObj instanceof PDFDict)) return map;
+
+  for (const [k, v] of extObj.entries()) {
+    const gsDict = ctx.lookup(v);
+    if (!(gsDict instanceof PDFDict)) continue;
+    const caObj = gsDict.lookup(PDFName.of('ca'));
+    const CAObj = gsDict.lookup(PDFName.of('CA'));
+    const ca = caObj instanceof PDFNumber ? caObj.asNumber() : 1;
+    const CA = CAObj instanceof PDFNumber ? CAObj.asNumber() : 1;
+    map.set(k.asString(), { ca, CA });
+  }
+  return map;
+}
+
+function wmIsDelim(ch: number): boolean {
+  return (
+    ch === 0x20 || ch === 0x09 || ch === 0x0a || ch === 0x0d || ch === 0x0c || ch === 0x00 ||
+    ch === 0x28 || ch === 0x29 || ch === 0x3c || ch === 0x3e || ch === 0x5b || ch === 0x5d ||
+    ch === 0x7b || ch === 0x7d || ch === 0x2f || ch === 0x25
+  );
+}
+
+function wmIsWs(ch: number): boolean {
+  return ch === 0x20 || ch === 0x09 || ch === 0x0a || ch === 0x0d || ch === 0x0c || ch === 0x00;
+}
+
+/** Tokenize a PDF content stream with exact byte offsets (handles strings, hex, arrays, dicts, comments, inline images). */
+function wmTokenizeContentStream(src: string): WmPdfToken[] {
+  const tokens: WmPdfToken[] = [];
+  const n = src.length;
+  let i = 0;
+
+  while (i < n) {
+    const ch = src.charCodeAt(i);
+    if (wmIsWs(ch)) {
+      i++;
+      continue;
+    }
+    // Comment %...
+    if (ch === 0x25 /* % */) {
+      while (i < n && src.charCodeAt(i) !== 0x0a && src.charCodeAt(i) !== 0x0d) i++;
+      continue;
+    }
+    // Literal string (...)
+    if (ch === 0x28 /* ( */) {
+      const start = i++;
+      let depth = 1;
+      while (i < n && depth > 0) {
+        const c = src.charCodeAt(i);
+        if (c === 0x5c /* \ */) i += 2;
+        else if (c === 0x28) { depth++; i++; }
+        else if (c === 0x29) { depth--; i++; }
+        else i++;
+      }
+      tokens.push({ kind: 'str', raw: src.slice(start, i), start, end: i });
+      continue;
+    }
+    // Dict <<...>> or Hex string <...>
+    if (ch === 0x3c /* < */) {
+      if (i + 1 < n && src.charCodeAt(i + 1) === 0x3c) {
+        const start = i;
+        i += 2;
+        let depth = 1;
+        while (i < n && depth > 0) {
+          if (src.charCodeAt(i) === 0x28) {
+            i++;
+            let pDepth = 1;
+            while (i < n && pDepth > 0) {
+              const pc = src.charCodeAt(i);
+              if (pc === 0x5c) i += 2;
+              else if (pc === 0x28) { pDepth++; i++; }
+              else if (pc === 0x29) { pDepth--; i++; }
+              else i++;
+            }
+          } else if (src.charCodeAt(i) === 0x3c && i + 1 < n && src.charCodeAt(i + 1) === 0x3c) {
+            depth++;
+            i += 2;
+          } else if (src.charCodeAt(i) === 0x3e && i + 1 < n && src.charCodeAt(i + 1) === 0x3e) {
+            depth--;
+            i += 2;
+          } else {
+            i++;
+          }
+        }
+        tokens.push({ kind: 'dict', raw: src.slice(start, i), start, end: i });
+        continue;
+      } else {
+        const start = i++;
+        while (i < n && src.charCodeAt(i) !== 0x3e) i++;
+        if (i < n) i++;
+        tokens.push({ kind: 'hex', raw: src.slice(start, i), start, end: i });
+        continue;
+      }
+    }
+    // Array [...]
+    if (ch === 0x5b /* [ */) {
+      const start = i++;
+      let depth = 1;
+      while (i < n && depth > 0) {
+        const c = src.charCodeAt(i);
+        if (c === 0x28) {
+          i++;
+          let pDepth = 1;
+          while (i < n && pDepth > 0) {
+            const pc = src.charCodeAt(i);
+            if (pc === 0x5c) i += 2;
+            else if (pc === 0x28) { pDepth++; i++; }
+            else if (pc === 0x29) { pDepth--; i++; }
+            else i++;
+          }
+        } else if (c === 0x5b) {
+          depth++;
+          i++;
+        } else if (c === 0x5d) {
+          depth--;
+          i++;
+        } else {
+          i++;
+        }
+      }
+      tokens.push({ kind: 'arr', raw: src.slice(start, i), start, end: i });
+      continue;
+    }
+    // Name /...
+    if (ch === 0x2f /* / */) {
+      const start = i++;
+      while (i < n && !wmIsDelim(src.charCodeAt(i))) i++;
+      tokens.push({ kind: 'name', raw: src.slice(start, i), start, end: i });
+      continue;
+    }
+    // Regular token (number or operator)
+    const start = i;
+    while (i < n && !wmIsDelim(src.charCodeAt(i))) i++;
+    if (i === start) {
+      i++;
+      continue;
+    }
+    const raw = src.slice(start, i);
+    // Inline image BI ... ID <binary> EI — skip binary payload safely
+    if (raw === 'ID') {
+      tokens.push({ kind: 'op', raw, start, end: i });
+      if (i < n && wmIsWs(src.charCodeAt(i))) i++;
+      // Scan until whitespace + EI + delimiter/EOF
+      while (i < n) {
+        const eiPos = src.indexOf('EI', i);
+        if (eiPos < 0) {
+          i = n;
+          break;
+        }
+        const beforeOk = eiPos === 0 || wmIsWs(src.charCodeAt(eiPos - 1));
+        const afterOk = eiPos + 2 >= n || wmIsDelim(src.charCodeAt(eiPos + 2));
+        if (beforeOk && afterOk) {
+          tokens.push({ kind: 'op', raw: 'EI', start: eiPos, end: eiPos + 2 });
+          i = eiPos + 2;
+          break;
+        }
+        i = eiPos + 2;
+      }
+      continue;
+    }
+    const isNum = /^[+-]?(?:\d+\.?\d*|\.\d+)$/.test(raw);
+    tokens.push({ kind: isNum ? 'num' : 'op', raw, start, end: i });
+  }
+
+  return tokens;
+}
+
+function wmDecodeTextOpOperand(tok: WmPdfToken, decoder: WmFontDecoder | undefined): string {
+  if (tok.kind === 'str' || tok.kind === 'hex') {
+    return wmDecodePdfString(tok, decoder);
+  }
+  if (tok.kind === 'arr') {
+    const inner = wmTokenizeContentStream(tok.raw.slice(1, -1));
+    let out = '';
+    for (const t of inner) {
+      if (t.kind === 'str' || t.kind === 'hex') {
+        out += wmDecodePdfString(t, decoder);
+      }
+    }
+    return out;
+  }
+  return '';
+}
+
+interface WmTextOpInfo {
+  btIdx: number;
+  start: number;
+  end: number;
+  text: string;
+  normText: string;
+  ca: number;
+  angleDeg: number;
+  isDiagonal: boolean;
+  effectiveSize: number;
+  fillBright: number | null;
+  inWmArtifact: boolean;
+}
+
+interface WmBtBlockInfo {
+  start: number;
+  end: number;
+  opIndices: number[];
+}
+
+interface WmStreamCleanResult {
+  cleaned: string;
+  removedCount: number;
+  hasRemainingDrawableContent: boolean;
+}
+
+function wmCleanContentStream(
+  src: string,
+  resources: PDFDict | undefined,
+  pdfDoc: PDFDocument,
+  normalizedKw: string,
+  inheritedCtm: WmMat6,
+  inheritedCa: number,
+  visitedXObjRefs: Set<string>
+): WmStreamCleanResult {
+  const ctx = pdfDoc.context;
+  const fontDecoders = wmBuildFontDecoders(resources, ctx);
+  const alphaMap = wmBuildExtGStateAlphaMap(resources, ctx);
+  const xObjDict = resources?.lookup(PDFName.of('XObject'));
+  const xObjects = xObjDict instanceof PDFDict ? xObjDict : null;
+
+  const tokens = wmTokenizeContentStream(src);
+
+  interface GsState {
+    ca: number;
+    CA: number;
+    ctm: WmMat6;
+    fillBright: number | null;
+    fontName: string;
+    fontSize: number;
+  }
+
+  const gsStack: GsState[] = [
+    {
+      ca: inheritedCa,
+      CA: inheritedCa,
+      ctm: [...inheritedCtm] as WmMat6,
+      fillBright: null,
+      fontName: '',
+      fontSize: 12,
+    },
+  ];
+  const curGs = () => gsStack[gsStack.length - 1];
+
+  let inText = false;
+  let tm: WmMat6 = [1, 0, 0, 1, 0, 0];
+  let curBtIdx = -1;
+  const btBlocks: WmBtBlockInfo[] = [];
+  const textOps: WmTextOpInfo[] = [];
+
+  // Marked content stack: /Artifact <</Subtype /Watermark>> BDC ... EMC
+  const mcStack: { isWmArtifact: boolean; start: number; textParts: string[]; gsDepth: number }[] = [];
+  const deleteRanges: { start: number; end: number }[] = [];
+
+  const operands: WmPdfToken[] = [];
+  let removedCount = 0;
+  let nonWatermarkDrawableOps = 0;
+
+  const numAt = (idxFromEnd: number): number => {
+    const t = operands[operands.length - idxFromEnd];
+    return t && t.kind === 'num' ? parseFloat(t.raw) : 0;
+  };
+
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i];
+    if (tok.kind !== 'op') {
+      operands.push(tok);
+      continue;
+    }
+
+    const op = tok.raw;
+    const opStart = operands.length > 0 ? operands[0].start : tok.start;
+    const opEnd = tok.end;
+
+    if (op === 'q') {
+      const g = curGs();
+      gsStack.push({
+        ca: g.ca,
+        CA: g.CA,
+        ctm: [...g.ctm] as WmMat6,
+        fillBright: g.fillBright,
+        fontName: g.fontName,
+        fontSize: g.fontSize,
+      });
+    } else if (op === 'Q') {
+      if (gsStack.length > 1) gsStack.pop();
+    } else if (op === 'cm' && operands.length >= 6) {
+      const m: WmMat6 = [numAt(6), numAt(5), numAt(4), numAt(3), numAt(2), numAt(1)];
+      curGs().ctm = wmMulMat(curGs().ctm, m);
+    } else if (op === 'gs' && operands.length >= 1) {
+      const gsName = operands[operands.length - 1].raw;
+      const a = alphaMap.get(gsName);
+      if (a) {
+        curGs().ca = a.ca;
+        curGs().CA = a.CA;
+      }
+    } else if (op === 'g' && operands.length >= 1) {
+      curGs().fillBright = numAt(1);
+    } else if (op === 'rg' && operands.length >= 3) {
+      const r = numAt(3), g = numAt(2), b = numAt(1);
+      curGs().fillBright = 0.299 * r + 0.587 * g + 0.114 * b;
+    } else if (op === 'k' && operands.length >= 4) {
+      const c = numAt(4), m = numAt(3), y = numAt(2), k = numAt(1);
+      const r = (1 - c) * (1 - k), g = (1 - m) * (1 - k), b = (1 - y) * (1 - k);
+      curGs().fillBright = 0.299 * r + 0.587 * g + 0.114 * b;
+    } else if (op === 'Tf' && operands.length >= 2) {
+      const fTok = operands[operands.length - 2];
+      const sTok = operands[operands.length - 1];
+      if (fTok.kind === 'name') curGs().fontName = fTok.raw;
+      if (sTok.kind === 'num') curGs().fontSize = Math.abs(parseFloat(sTok.raw));
+    } else if (op === 'BT') {
+      inText = true;
+      tm = [1, 0, 0, 1, 0, 0];
+      curBtIdx = btBlocks.length;
+      btBlocks.push({ start: tok.start, end: tok.end, opIndices: [] });
+    } else if (op === 'ET') {
+      if (curBtIdx >= 0 && btBlocks[curBtIdx]) {
+        btBlocks[curBtIdx].end = tok.end;
+      }
+      inText = false;
+      curBtIdx = -1;
+    } else if (op === 'Tm' && operands.length >= 6) {
+      tm = [numAt(6), numAt(5), numAt(4), numAt(3), numAt(2), numAt(1)];
+    } else if ((op === 'Td' || op === 'TD') && operands.length >= 2) {
+      const tx = numAt(2), ty = numAt(1);
+      tm = wmMulMat(tm, [1, 0, 0, 1, tx, ty]);
+    } else if ((op === 'Tj' || op === 'TJ' || op === "'" || op === '"') && operands.length >= 1) {
+      const strTok = operands[operands.length - 1];
+      const g = curGs();
+      const decoder = fontDecoders.get(g.fontName);
+      const decoded = wmDecodeTextOpOperand(strTok, decoder);
+      const combined = wmMulMat(g.ctm, tm);
+      const angleDeg = wmMatrixAngleDeg(combined);
+      const scale = wmMatrixScale(combined);
+      const effectiveSize = g.fontSize * (scale > 0 ? scale : 1);
+      const inWmArtifact = mcStack.some(m => m.isWmArtifact);
+
+      for (const m of mcStack) {
+        if (m.isWmArtifact && decoded) m.textParts.push(decoded);
+      }
+
+      if (inText && curBtIdx >= 0) {
+        const opIdx = textOps.length;
+        textOps.push({
+          btIdx: curBtIdx,
+          start: opStart,
+          end: opEnd,
+          text: decoded,
+          normText: wmNormalizeText(decoded),
+          ca: g.ca,
+          angleDeg,
+          isDiagonal: wmIsDiagonalAngle(angleDeg),
+          effectiveSize,
+          fillBright: g.fillBright,
+          inWmArtifact,
+        });
+        btBlocks[curBtIdx].opIndices.push(opIdx);
+      }
+    } else if (op === 'BDC' || op === 'BMC') {
+      const tagTok = operands[0];
+      const propTok = operands.length >= 2 ? operands[1] : null;
+      const tagName = tagTok?.raw || '';
+      const propRaw = propTok?.raw || '';
+      const isWmArtifact =
+        /Watermark/i.test(tagName) ||
+        (/\/Artifact/i.test(tagName) && /\/Subtype\s*\/Watermark/i.test(propRaw));
+      mcStack.push({ isWmArtifact, start: opStart, textParts: [], gsDepth: gsStack.length });
+    } else if (op === 'EMC') {
+      const popped = mcStack.pop();
+      if (popped && popped.isWmArtifact && popped.gsDepth === gsStack.length) {
+        // ลบทั้งบล็อก /Artifact <</Subtype /Watermark>> BDC ... EMC เฉพาะเมื่อ q/Q ภายในสมดุลกัน
+        const combinedArtifactNorm = wmNormalizeText(popped.textParts.join(''));
+        if (!normalizedKw || !combinedArtifactNorm || combinedArtifactNorm.includes(normalizedKw)) {
+          deleteRanges.push({ start: popped.start, end: opEnd });
+          removedCount++;
+        }
+      }
+    } else if (op === 'Do' && operands.length >= 1) {
+      const xName = operands[operands.length - 1].raw;
+      const g = curGs();
+      const inWmArtifact = mcStack.some(m => m.isWmArtifact);
+      let handledAsWatermark = false;
+
+      if (xObjects) {
+        const xRefOrObj = xObjects.get(PDFName.of(xName.replace(/^\//, '')));
+        const xObj = ctx.lookup(xRefOrObj);
+        if (xObj instanceof PDFRawStream) {
+          const sub = xObj.dict.get(PDFName.of('Subtype'))?.toString() || '';
+          if (sub === '/Image') {
+            // ลบรูปลายน้ำเฉพาะเมื่อโปร่งแสงจริง (ca < 0.85) หรืออยู่ใน /Artifact /Watermark
+            if ((g.ca < 0.85 && !normalizedKw) || inWmArtifact) {
+              deleteRanges.push({ start: opStart, end: opEnd });
+              removedCount++;
+              handledAsWatermark = true;
+            }
+          } else if (sub === '/Form') {
+            const refKey = xRefOrObj instanceof PDFRef ? xRefOrObj.toString() : `${xName}_${opStart}`;
+            if (!visitedXObjRefs.has(refKey)) {
+              const nextVisited = new Set(visitedXObjRefs);
+              nextVisited.add(refKey);
+              const formDec = wmDecompressStream(xObj);
+              if (formDec) {
+                const formResObj = xObj.dict.lookup(PDFName.of('Resources'));
+                const formRes = formResObj instanceof PDFDict ? formResObj : resources;
+                const formMatArr = xObj.dict.lookup(PDFName.of('Matrix'));
+                let formMat: WmMat6 = [1, 0, 0, 1, 0, 0];
+                if (formMatArr instanceof PDFArray && formMatArr.size() === 6) {
+                  formMat = [0, 1, 2, 3, 4, 5].map(idx => {
+                    const v = formMatArr.lookup(idx);
+                    return v instanceof PDFNumber ? v.asNumber() : idx === 0 || idx === 3 ? 1 : 0;
+                  }) as WmMat6;
+                }
+                const combinedCtm = wmMulMat(g.ctm, formMat);
+                const formResClean = wmCleanContentStream(
+                  formDec.text,
+                  formRes,
+                  pdfDoc,
+                  normalizedKw,
+                  combinedCtm,
+                  g.ca,
+                  nextVisited
+                );
+                if (formResClean.removedCount > 0) {
+                  removedCount += formResClean.removedCount;
+                  if (!formResClean.hasRemainingDrawableContent) {
+                    // Form XObject นี้มีเฉพาะลายน้ำล้วนๆ → ถอดคำสั่ง /XName Do ออกเลย
+                    deleteRanges.push({ start: opStart, end: opEnd });
+                    handledAsWatermark = true;
+                  } else {
+                    // Form XObject มีทั้งเนื้อหาจริงและลายน้ำ → โคลน Form XObject ด้วยสตรีมที่สะอาดแล้ว (ไม่กระทบหน้าอื่นที่ไม่ได้เลือก)
+                    const newBytes = wmBinToBytes(formResClean.cleaned);
+                    const clonedDict = xObj.dict.clone(ctx);
+                    clonedDict.delete(PDFName.of('Length'));
+                    let newFormStream: PDFRawStream;
+                    if (formDec.isFlated) {
+                      clonedDict.set(PDFName.of('Filter'), PDFName.of('FlateDecode'));
+                      newFormStream = PDFRawStream.of(clonedDict, pako.deflate(newBytes));
+                    } else {
+                      clonedDict.delete(PDFName.of('Filter'));
+                      newFormStream = PDFRawStream.of(clonedDict, newBytes);
+                    }
+                    const newFormRef = ctx.register(newFormStream);
+                    xObjects.set(PDFName.of(xName.replace(/^\//, '')), newFormRef);
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+
+      if (!handledAsWatermark) {
+        nonWatermarkDrawableOps++;
+      }
+    } else if (op === 'S' || op === 's' || op === 'f' || op === 'F' || op === 'f*' || op === 'B' || op === 'B*' || op === 'b' || op === 'b*' || op === 'sh' || op === 'EI') {
+      if (!mcStack.some(m => m.isWmArtifact)) {
+        nonWatermarkDrawableOps++;
+      }
+    }
+
+    operands.length = 0;
+  }
+
+  // ประเมินข้อความทุก BT...ET และกลุ่มข้อความเฉียงที่อาจถูกแยกเป็นหลาย BT...ET
+  const markedTextOp = new Array<boolean>(textOps.length).fill(false);
+
+  const isBuiltinWmText = (norm: string): boolean => {
+    if (!norm) return false;
+    return BUILTIN_WATERMARK_PHRASES.some(p => norm.includes(p));
+  };
+
+  // 1) ตรวจระดับ BT...ET (รวมข้อความของทุก Tj/TJ ในบล็อกเดียวกันก่อนเทียบคำ)
+  for (let b = 0; b < btBlocks.length; b++) {
+    const blk = btBlocks[b];
+    if (blk.opIndices.length === 0) continue;
+
+    // ตรวจราย op ภายใน BT (รองรับกรณี BT เดียวปนทั้งเนื้อหาปกติและลายน้ำ)
+    for (const idx of blk.opIndices) {
+      const t = textOps[idx];
+      if (t.inWmArtifact) {
+        if (!normalizedKw || t.normText.includes(normalizedKw)) markedTextOp[idx] = true;
+        continue;
+      }
+      if (normalizedKw) {
+        if (t.normText.includes(normalizedKw)) {
+          markedTextOp[idx] = true;
+        }
+      } else {
+        const wmStyled =
+          t.isDiagonal ||
+          t.ca < 0.85 ||
+          t.effectiveSize >= 20 ||
+          (t.fillBright !== null && t.fillBright >= 0.48);
+
+        if (isBuiltinWmText(t.normText) && wmStyled) {
+          markedTextOp[idx] = true;
+        } else if (t.isDiagonal && (t.ca < 0.85 || t.effectiveSize >= 18 || (t.fillBright !== null && t.fillBright >= 0.45))) {
+          markedTextOp[idx] = true;
+        } else if (t.ca < 0.65 && t.effectiveSize >= 18) {
+          markedTextOp[idx] = true;
+        }
+      }
+    }
+
+    // หากภายใน BT เดียวมีหลาย Tj/TJ ต่อกันเป็นประโยคลายน้ำ (เช่น แยกทีละคำ/ทีละตัวอักษร)
+    const btCombinedNorm = blk.opIndices.map(idx => textOps[idx].normText).join('');
+    if (btCombinedNorm) {
+      const firstOp = textOps[blk.opIndices[0]];
+      const allSameStyle = blk.opIndices.every(
+        idx =>
+          Math.abs(textOps[idx].angleDeg - firstOp.angleDeg) < 2 &&
+          Math.abs(textOps[idx].ca - firstOp.ca) < 0.05
+      );
+      if (allSameStyle) {
+        if (normalizedKw) {
+          if (btCombinedNorm.includes(normalizedKw)) {
+            for (const idx of blk.opIndices) markedTextOp[idx] = true;
+          }
+        } else {
+          const wmStyled =
+            firstOp.isDiagonal ||
+            firstOp.ca < 0.85 ||
+            firstOp.effectiveSize >= 20 ||
+            (firstOp.fillBright !== null && firstOp.fillBright >= 0.48);
+          if (isBuiltinWmText(btCombinedNorm) && wmStyled) {
+            for (const idx of blk.opIndices) markedTextOp[idx] = true;
+          }
+        }
+      }
+    }
+  }
+
+  // 2) กรณี PDF แยกลายน้ำเฉียง/โปร่งแสงทีละคำออกเป็นหลาย BT...ET ติดกัน (เช่น พิมพ์ทีละตัวอักษรไทย)
+  if (textOps.length > 1) {
+    let runStart = 0;
+    while (runStart < textOps.length) {
+      const first = textOps[runStart];
+      const looksLikeSplitWm =
+        first.isDiagonal || first.ca < 0.85 || (first.fillBright !== null && first.fillBright >= 0.48);
+      if (!looksLikeSplitWm) {
+        runStart++;
+        continue;
+      }
+      let runEnd = runStart;
+      while (
+        runEnd + 1 < textOps.length &&
+        Math.abs(textOps[runEnd + 1].angleDeg - first.angleDeg) < 2 &&
+        Math.abs(textOps[runEnd + 1].ca - first.ca) < 0.05 &&
+        Math.abs(textOps[runEnd + 1].effectiveSize - first.effectiveSize) < 4
+      ) {
+        runEnd++;
+      }
+      if (runEnd > runStart) {
+        let combined = '';
+        for (let k = runStart; k <= runEnd; k++) combined += textOps[k].normText;
+        const matched = normalizedKw
+          ? combined.includes(normalizedKw)
+          : isBuiltinWmText(combined);
+        if (matched) {
+          for (let k = runStart; k <= runEnd; k++) markedTextOp[k] = true;
+        }
+      }
+      runStart = runEnd + 1;
+    }
+  }
+
+  // เปลี่ยนข้อความที่ถูกทำเครื่องหมายเป็นช่วง byte ที่จะลบ (ถ้าลบทั้ง BT...ET ได้ก็ลบทั้ง BT...ET มิฉะนั้นลบเฉพาะ Tj/TJ ที่เป็นลายน้ำ)
+  for (const blk of btBlocks) {
+    if (blk.opIndices.length === 0) continue;
+    const markedInBlk = blk.opIndices.filter(idx => markedTextOp[idx]);
+    if (markedInBlk.length === 0) {
+      nonWatermarkDrawableOps += blk.opIndices.length;
+      continue;
+    }
+    if (markedInBlk.length === blk.opIndices.length) {
+      deleteRanges.push({ start: blk.start, end: blk.end });
+      removedCount++;
+    } else {
+      nonWatermarkDrawableOps += blk.opIndices.length - markedInBlk.length;
+      for (const idx of markedInBlk) {
+        deleteRanges.push({ start: textOps[idx].start, end: textOps[idx].end });
+        removedCount++;
+      }
+    }
+  }
+
+  if (deleteRanges.length === 0) {
+    return {
+      cleaned: src,
+      removedCount,
+      hasRemainingDrawableContent: nonWatermarkDrawableOps > 0,
+    };
+  }
+
+  // รวมช่วงที่ซ้อนทับกัน (เช่น BT...ET ที่อยู่ข้างใน BDC...EMC) แล้วตัดออกอย่างปลอดภัยจากท้ายมาหน้า
+  deleteRanges.sort((a, b) => a.start - b.start || b.end - a.end);
+  const merged: { start: number; end: number }[] = [];
+  for (const r of deleteRanges) {
+    if (merged.length === 0 || r.start > merged[merged.length - 1].end) {
+      merged.push({ ...r });
+    } else if (r.end > merged[merged.length - 1].end) {
+      merged[merged.length - 1].end = r.end;
+    }
+  }
+
+  let out = '';
+  let cursor = 0;
+  for (const r of merged) {
+    if (r.start > cursor) out += src.slice(cursor, r.start);
+    out += ' ';
+    cursor = r.end;
+  }
+  if (cursor < src.length) out += src.slice(cursor);
+
+  return {
+    cleaned: out,
+    removedCount,
+    hasRemainingDrawableContent: nonWatermarkDrawableOps > 0,
+  };
+}
+
+export async function removeWatermarkFromPdf(
+  file: File,
+  keyword?: string,
+  pages?: number[]
+): Promise<{ pdfBytes: Uint8Array; removedCount: number }> {
   const arrayBuffer = await file.arrayBuffer();
   const pdfDoc = await PDFDocument.load(arrayBuffer, { ignoreEncryption: true });
   let removedCount = 0;
 
-  const escapedKw = keyword && keyword.trim()
-    ? keyword.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-    : '';
-  const kwPattern = escapedKw
-    ? new RegExp(`CONFIDENTIAL|สำเนาถูกต้อง|DRAFT|WATERMARK|SAMPLE|CANCELLED|${escapedKw}`, 'i')
-    : /CONFIDENTIAL|สำเนาถูกต้อง|DRAFT|WATERMARK|SAMPLE|CANCELLED/i;
-  const kwBlockPattern = escapedKw
-    ? new RegExp(`q[\\s\\S]*?(?:CONFIDENTIAL|สำเนาถูกต้อง|DRAFT|WATERMARK|SAMPLE|CANCELLED|${escapedKw})[\\s\\S]*?Q\\s*`, 'gi')
-    : /q[\s\S]*?(?:CONFIDENTIAL|สำเนาถูกต้อง|DRAFT|WATERMARK|SAMPLE|CANCELLED)[\s\S]*?Q\s*/gi;
+  const normalizedKw = keyword ? wmNormalizeText(keyword) : '';
+  const allPages = pdfDoc.getPages();
+  const targetPageIndices =
+    pages && pages.length > 0
+      ? pages.map(p => p - 1).filter(i => i >= 0 && i < allPages.length)
+      : allPages.map((_, i) => i);
 
-  const pages = pdfDoc.getPages();
-  for (const page of pages) {
-    // 1. Remove Annotation-based watermarks
+  for (const pageIdx of targetPageIndices) {
+    const page = allPages[pageIdx];
     const node = page.node;
+
+    // 1. Remove Annotation-based watermarks (/Subtype /Watermark or /Stamp)
     const annots = node.Annots();
     if (annots) {
       const annotCount = annots.size();
       for (let i = annotCount - 1; i >= 0; i--) {
         const annot = annots.lookup(i);
-        if (annot) {
-          const subtype = (annot as any).get?.(PDFName.of('Subtype'));
-          const name = subtype?.asString?.() || '';
-          if (name.includes('Watermark') || name.includes('Stamp')) {
-            annots.remove(i);
-            removedCount++;
+        if (annot instanceof PDFDict) {
+          const subtype = annot.get(PDFName.of('Subtype'))?.toString() || '';
+          const isWmAnnot = subtype === '/Watermark' || subtype === '/Stamp';
+          if (isWmAnnot) {
+            if (!normalizedKw || subtype === '/Watermark') {
+              annots.remove(i);
+              removedCount++;
+            } else {
+              const contentsStr = annot.get(PDFName.of('Contents'))?.toString() || '';
+              if (wmNormalizeText(contentsStr).includes(normalizedKw)) {
+                annots.remove(i);
+                removedCount++;
+              }
+            }
           }
         }
       }
     }
 
-    // 2. Remove Content Stream-based watermarks (preserving exact Latin1 binary byte encoding!)
+    // 2. Token-safe Content Stream & Form XObject watermark removal (preserving all real content & q/Q balance!)
     try {
       const contents = node.Contents();
-      if (contents) {
-        const streamRefs: any[] = [];
-        if (contents instanceof PDFArray) {
-          for (let i = 0; i < contents.size(); i++) {
-            streamRefs.push(contents.get(i));
-          }
+      if (!contents) continue;
+
+      const resourcesObj = node.Resources();
+      const resources = resourcesObj instanceof PDFDict ? resourcesObj : undefined;
+
+      const streamRefs: any[] = [];
+      if (contents instanceof PDFArray) {
+        for (let i = 0; i < contents.size(); i++) streamRefs.push(contents.get(i));
+      } else {
+        streamRefs.push(contents);
+      }
+
+      let pageModified = false;
+      const newRefs: any[] = [];
+      const identityMat: WmMat6 = [1, 0, 0, 1, 0, 0];
+
+      for (const ref of streamRefs) {
+        const stream = pdfDoc.context.lookup(ref) as any;
+        if (!stream || typeof stream.getContents !== 'function') {
+          newRefs.push(ref);
+          continue;
+        }
+
+        const dec = wmDecompressStream(stream);
+        if (!dec) {
+          newRefs.push(ref);
+          continue;
+        }
+
+        const cleanRes = wmCleanContentStream(
+          dec.text,
+          resources,
+          pdfDoc,
+          normalizedKw,
+          identityMat,
+          1,
+          new Set<string>()
+        );
+
+        if (cleanRes.removedCount > 0) {
+          removedCount += cleanRes.removedCount;
+          pageModified = true;
+          const newBytes = wmBinToBytes(cleanRes.cleaned);
+          const newStream = dec.isFlated
+            ? pdfDoc.context.flateStream(newBytes)
+            : pdfDoc.context.stream(newBytes);
+          const newRef = pdfDoc.context.register(newStream);
+          newRefs.push(newRef);
         } else {
-          streamRefs.push(contents);
+          newRefs.push(ref);
         }
+      }
 
-        const newRefs: any[] = [];
-        for (const ref of streamRefs) {
-          const stream = pdfDoc.context.lookup(ref) as any;
-          if (!stream || typeof stream.getContents !== 'function') {
-            newRefs.push(ref);
-            continue;
-          }
-
-          const raw = stream.getContents();
-          let decompressed = '';
-          let isFlated = false;
-
-          const bytesToBin = (b: Uint8Array) => {
-            let s = '';
-            for (let k = 0; k < b.length; k += 0x8000) s += String.fromCharCode(...b.subarray(k, k + 0x8000));
-            return s;
-          };
-
-          try {
-            const inflated = pako.inflate(raw);
-            decompressed = bytesToBin(inflated);
-            isFlated = true;
-          } catch {
-            decompressed = bytesToBin(raw);
-          }
-
-          const hasWatermarkBlock = /q\s*\/GS-[^\s]+\s*gs[\s\S]*?ET\s*Q\s*/.test(decompressed);
-          const hasWatermarkKeywords = kwPattern.test(decompressed);
-
-          if (hasWatermarkBlock || hasWatermarkKeywords) {
-            let cleaned = decompressed.replace(/q\s*\/GS-[^\s]+\s*gs[\s\S]*?ET\s*Q\s*/g, '');
-            if (cleaned !== decompressed) removedCount++;
-
-            const kwCleaned = cleaned.replace(kwBlockPattern, '');
-            if (kwCleaned !== cleaned) {
-              cleaned = kwCleaned;
-              removedCount++;
-            }
-
-            // CRITICAL FIX: Encode back as Latin1 single-byte Uint8Array (NOT UTF-8 TextEncoder which corrupts binary glyph streams!)
-            const newBytes = new Uint8Array(cleaned.length);
-            for (let b = 0; b < cleaned.length; b++) {
-              newBytes[b] = cleaned.charCodeAt(b) & 0xff;
-            }
-            const newStream = isFlated ? pdfDoc.context.flateStream(newBytes) : pdfDoc.context.stream(newBytes);
-            const newRef = pdfDoc.context.register(newStream);
-            newRefs.push(newRef);
-          } else {
-            newRefs.push(ref);
-          }
-        }
-
-        node.set(PDFName.of('Contents'), pdfDoc.context.obj(newRefs));
+      if (pageModified) {
+        node.set(
+          PDFName.of('Contents'),
+          newRefs.length === 1 ? newRefs[0] : pdfDoc.context.obj(newRefs)
+        );
       }
     } catch (streamErr) {
       console.warn('[removeWatermarkFromPdf] Content stream cleanup error:', streamErr);

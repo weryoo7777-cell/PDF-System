@@ -2984,9 +2984,10 @@ export default function PdfTools() {
         });
         handleProcessSuccess(new Blob([bytes as any], { type: 'application/pdf' }), 'watermarked.pdf', 'ใส่ลายน้ำ PDF');
       } else if (activeTool === 'remove_watermark') {
-        const result = await removeWatermarkFromPdf(files[0], removeWmKeyword);
+        const targetPages = selectedPages.length > 0 ? selectedPages : undefined;
+        const result = await removeWatermarkFromPdf(files[0], removeWmKeyword, targetPages);
         if (result.removedCount > 0) {
-          setRemoveStatus(`ลบลายน้ำดิจิทัลเรียบร้อยแล้ว (${result.removedCount} จุด) และดาวน์โหลดไฟล์ cleaned.pdf แล้ว`);
+          setRemoveStatus(`ลบลายน้ำดิจิทัลเรียบร้อยแล้ว (${result.removedCount} จุด) โดยคงเนื้อหาเดิมครบถ้วน และดาวน์โหลดไฟล์ cleaned.pdf แล้ว`);
         } else {
           setRemoveStatus('สแกนเสร็จสิ้น (ไม่พบลายน้ำ Digital Layer ที่ตรงเงื่อนไข — หากเป็นลายน้ำที่ฝังในภาพสแกน แนะนำใช้เครื่องมือ "ซ่อมลายน้ำในภาพ PDF")');
         }
@@ -8529,13 +8530,26 @@ export default function PdfTools() {
                       type="text"
                       value={removeWmKeyword}
                       onChange={e => setRemoveWmKeyword(e.target.value)}
-                      placeholder="เช่น CONFIDENTIAL, DRAFT, SAMPLE"
+                      placeholder="เช่น ใช้สำหรับตรวจสอบความถูกต้อง, สำเนาถูกต้อง, DRAFT"
                       className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs bg-white"
                     />
+                    <p className="text-[11px] text-slate-500 mt-1.5 leading-relaxed">
+                      รองรับทั้งภาษาไทย (CID/ToUnicode) และภาษาอังกฤษ • หากไม่เลือกหน้าจะลบทุกหน้าอัตโนมัติ
+                    </p>
                   </div>
                   {removeStatus && (
-                    <div className="p-3.5 bg-amber-50 border border-amber-200 rounded-xl text-slate-900 font-bold flex items-start gap-2">
-                      <Info size={15} className="text-amber-600 shrink-0 mt-0.5" aria-hidden="true" />
+                    <div
+                      className={`p-3.5 rounded-xl font-bold flex items-start gap-2 border ${
+                        removeStatus.includes('เรียบร้อยแล้ว')
+                          ? 'bg-emerald-50 border-emerald-200 text-emerald-950'
+                          : 'bg-amber-50 border-amber-200 text-slate-900'
+                      }`}
+                    >
+                      {removeStatus.includes('เรียบร้อยแล้ว') ? (
+                        <CheckCircle2 size={15} className="text-emerald-600 shrink-0 mt-0.5" aria-hidden="true" />
+                      ) : (
+                        <Info size={15} className="text-amber-600 shrink-0 mt-0.5" aria-hidden="true" />
+                      )}
                       <span>{removeStatus}</span>
                     </div>
                   )}
