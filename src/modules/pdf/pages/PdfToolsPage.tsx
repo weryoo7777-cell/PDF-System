@@ -3921,11 +3921,11 @@ export default function PdfTools() {
         /* ============================================================================
          * VIEW MODE 2: BRIGHT, COLOR-ADAPTIVE 2-PANE STUDIO WORKSPACE
          * ============================================================================ */
-        <div className="flex-1 min-h-0 w-full flex flex-col lg:flex-row overflow-y-auto lg:overflow-hidden border-t border-slate-200/90 bg-white">
+        <div className="flex-1 min-h-0 w-full flex flex-col md:flex-row overflow-y-auto md:overflow-hidden border-t border-slate-200/90 bg-white">
           {/* PANE 1: CENTER COLOR-ADAPTIVE WORKSPACE CANVAS */}
-          <main className="flex-1 flex flex-col min-w-0 min-h-0 bg-[#F8FAFC] overflow-hidden">
-            {/* Vibrant Color-Adaptive Header Strip with Back Button (Zero Clip on 1280px) */}
-            <header className={`px-4 sm:px-5 py-3 bg-gradient-to-r ${activeTheme.headerBg} border-b border-slate-200/80 flex items-center justify-between gap-3 shrink-0`}>
+          <main className="shrink-0 md:shrink md:flex-1 flex flex-col min-w-0 md:min-h-0 bg-[#F8FAFC] md:overflow-hidden">
+            {/* Vibrant Color-Adaptive Header Strip with Back Button (Zero Clip on Narrow Windows) */}
+            <header className={`px-3 sm:px-5 py-2.5 sm:py-3 bg-gradient-to-r ${activeTheme.headerBg} border-b border-slate-200/80 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 sm:gap-3 shrink-0`}>
               <div className="flex items-center gap-2.5 min-w-0 flex-1">
                 <button
                   type="button"
@@ -4032,21 +4032,21 @@ export default function PdfTools() {
               onDragEnter={handleDragEnter}
               onDragLeave={handleDragLeave}
               onDrop={handleDrop}
-              className="flex-1 overflow-y-auto p-5 md:p-7 flex flex-col min-h-0"
+              className="md:flex-1 md:overflow-y-auto p-4 sm:p-5 md:p-7 flex flex-col md:min-h-0"
             >
               {files.length === 0 && !isGeneratorTool ? (
-                /* BRIGHT & INVITING EMPTY STATE */
-                <div className="flex-1 flex flex-col min-h-0 max-w-4xl w-full mx-auto">
+                /* UNIFIED SOFT PASTEL PURPLE UPLOAD SCREEN */
+                <div className="flex-1 flex flex-col min-h-[280px] sm:min-h-[320px] md:min-h-0 max-w-4xl w-full mx-auto">
                   <label
-                    className={`group relative flex-1 min-h-[250px] flex flex-col items-center justify-center text-center bg-white rounded-3xl border-2 border-dashed transition-all duration-200 cursor-pointer p-8 shadow-xs ${
+                    className={`group relative flex-1 min-h-[260px] flex flex-col items-center justify-center text-center rounded-3xl border-2 border-dashed transition-all duration-200 cursor-pointer p-6 sm:p-8 shadow-xs ${
                       isDragging
-                        ? `${activeTheme.border} ${activeTheme.softBg} scale-[1.01] shadow-md`
-                        : `border-slate-300/90 hover:border-slate-400 hover:shadow-md`
+                        ? 'border-purple-400 bg-purple-100/70 scale-[1.01] shadow-md'
+                        : 'bg-purple-50/45 border-purple-200/90 hover:bg-purple-50/80 hover:border-purple-300 hover:shadow-md'
                     }`}
                   >
-                    {/* Soft Pastel Halo + Vibrant Gradient Icon Badge */}
-                    <div className={`w-20 h-20 rounded-3xl ${activeTheme.softBg} border ${activeTheme.border} flex items-center justify-center mb-5 group-hover:scale-105 transition-transform`}>
-                      <div className={`w-13 h-13 rounded-2xl ${activeTheme.iconBox} flex items-center justify-center`}>
+                    {/* Soft Pastel Lavender Halo + Icon Badge */}
+                    <div className="w-20 h-20 rounded-3xl bg-purple-100/75 border border-purple-200/80 flex items-center justify-center mb-5 group-hover:scale-105 transition-transform">
+                      <div className="w-13 h-13 rounded-2xl bg-gradient-to-br from-purple-300 to-violet-400 text-white shadow-sm shadow-purple-200/80 flex items-center justify-center">
                         <UploadCloud size={26} aria-hidden="true" />
                       </div>
                     </div>
@@ -4069,13 +4069,13 @@ export default function PdfTools() {
                         : currentToolMeta.uploadSubtext}
                     </p>
 
-                    <div className={`inline-flex items-center gap-2 px-6 py-3 rounded-2xl text-xs md:text-sm font-bold transition-all ${activeTheme.btn}`}>
+                    <div className="inline-flex items-center gap-2 px-6 py-3 rounded-2xl text-xs md:text-sm font-bold transition-all bg-gradient-to-r from-purple-400 to-violet-400 hover:from-purple-500 hover:to-violet-500 text-white shadow-sm shadow-purple-200/80">
                       <FolderOpen size={17} aria-hidden="true" />
                       <span>เลือกไฟล์จากคอมพิวเตอร์</span>
                     </div>
 
-                    <div className="mt-6 flex flex-wrap items-center justify-center gap-2 text-[11px] font-medium text-slate-500">
-                      <span className="px-2.5 py-1 rounded-full bg-slate-100 text-slate-600">
+                    <div className="mt-6 flex flex-wrap items-center justify-center gap-2 text-[11px] font-medium">
+                      <span className="px-2.5 py-1 rounded-full bg-purple-50/90 text-purple-700 border border-purple-200/70">
                         {activeTool === 'word_to_pdf'
                           ? 'รองรับ Microsoft Word (.DOCX)'
                           : activeTool === 'excel_to_pdf'
@@ -4092,7 +4092,7 @@ export default function PdfTools() {
                           ? 'รองรับ PNG, JPG, WEBP'
                           : 'รองรับไฟล์มาตรฐาน .PDF'}
                       </span>
-                      <span className="px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200/60">
+                      <span className="px-2.5 py-1 rounded-full bg-purple-100/60 text-purple-700 border border-purple-200/70">
                         ลากและวางไฟล์ลงในกรอบนี้ได้ทันที
                       </span>
                     </div>
@@ -5124,7 +5124,7 @@ export default function PdfTools() {
                           const slots: OrganizeSlot[] = organizeDocPages.map((_, idx) => ({ kind: 'page', pageIdx: idx }));
                           slots.splice(addIdx, 0, { kind: 'add' });
                           return (
-                            <div ref={organizeGridRef} className="organize-grid-container grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 gap-5 w-full">
+                            <div ref={organizeGridRef} className="organize-grid-container grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 sm:gap-5 w-full">
                               {slots.map((slot) => {
                                 if (slot.kind === 'add') {
                                   return (
@@ -5640,8 +5640,8 @@ export default function PdfTools() {
                               </div>
                             </>
                           ) : (
-                            <label className="h-56 bg-white/70 rounded-xl border border-dashed border-teal-300 flex flex-col items-center justify-center gap-2 cursor-pointer text-xs text-teal-700 font-bold hover:bg-teal-50/60 transition">
-                              <UploadCloud size={26} className="text-teal-500" />
+                            <label className="h-56 bg-purple-50/45 rounded-xl border-2 border-dashed border-purple-200/90 flex flex-col items-center justify-center gap-2 cursor-pointer text-xs text-purple-700 font-bold hover:bg-purple-50/80 hover:border-purple-300 transition">
+                              <UploadCloud size={26} className="text-purple-400" />
                               <span>+ คลิกเลือกไฟล์ PDF ฉบับที่ 2 ที่นี่</span>
                               <input
                                 type="file"
@@ -6260,9 +6260,9 @@ export default function PdfTools() {
 
           {/* PANE 3: RIGHT LIVE SETTINGS INSPECTOR & ACTION DOCK (ซ่อนในโหมดใบเสนอราคา — ปุ่มดาวน์โหลดอยู่ในฟอร์มแล้ว) */}
           {activeTool !== 'quotation_maker' && (
-          <aside className="w-full lg:w-[320px] xl:w-[350px] shrink-0 bg-white border-t lg:border-t-0 lg:border-l border-slate-200/90 flex flex-col lg:h-full min-h-0">
+          <aside className="w-full md:w-[270px] lg:w-[310px] xl:w-[350px] shrink-0 bg-white border-t md:border-t-0 md:border-l border-slate-200/90 flex flex-col md:h-full md:min-h-0">
             {/* Inspector Header */}
-            <div className="px-5 py-4 border-b border-slate-200/80 flex items-center justify-between shrink-0">
+            <div className="px-4 sm:px-5 py-3.5 sm:py-4 border-b border-slate-200/80 flex items-center justify-between shrink-0">
               <div className="flex items-center gap-2">
                 <div className={`w-7 h-7 rounded-lg ${activeTheme.softBg} ${activeTheme.text} flex items-center justify-center`}>
                   <Sliders size={14} aria-hidden="true" />
@@ -6288,7 +6288,7 @@ export default function PdfTools() {
             </div>
 
             {/* Inspector Scrollable Controls Body */}
-            <div className="flex-1 overflow-y-auto p-5 space-y-5 text-xs min-h-0">
+            <div className="md:flex-1 md:overflow-y-auto p-4 sm:p-5 space-y-5 text-xs md:min-h-0">
 
               {/* 2. MERGE & ORGANIZE PDF INSPECTOR (เมนูเลือกโหมดฝั่งขวา: รวมเป็นไฟล์ / รวมเป็นหน้า) */}
               {activeTool === 'merge' && (
@@ -8494,7 +8494,7 @@ export default function PdfTools() {
             </div>
 
             {/* Bottom Sticky Action Dock */}
-            <div className="p-4 border-t border-slate-200/80 bg-[#F8FAFC] shrink-0">
+            <div className="sticky bottom-0 md:static p-4 border-t border-slate-200/80 bg-[#F8FAFC] shrink-0 z-10">
                 <button
                   type="button"
                   data-testid="generate-pdf-btn"

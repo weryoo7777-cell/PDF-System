@@ -464,13 +464,13 @@ export default function BankStatementToolView({ initialFile, onClose }: BankStat
           <div 
             onDragOver={(e) => e.preventDefault()}
             onDrop={handleDrop}
-            className={`border-2 border-dashed rounded-3xl p-10 md:p-14 text-center transition-all bg-white shadow-xs ${
-              isProcessing ? 'border-teal-400 bg-teal-50/20 cursor-wait' : 'border-slate-300 hover:border-teal-500 hover:bg-slate-50/60'
+            className={`border-2 border-dashed rounded-3xl p-8 sm:p-10 md:p-14 text-center transition-all shadow-xs ${
+              isProcessing ? 'border-purple-400 bg-purple-50/60 cursor-wait' : 'bg-purple-50/45 border-purple-200/90 hover:border-purple-300 hover:bg-purple-50/80'
             }`}
           >
             {isProcessing ? (
               <div className="flex flex-col items-center justify-center space-y-4">
-                <div className="w-14 h-14 border-4 border-teal-600 border-t-transparent rounded-full animate-spin" />
+                <div className="w-14 h-14 border-4 border-purple-400 border-t-transparent rounded-full animate-spin" />
                 <div className="space-y-1">
                   <h3 className="text-base font-bold text-slate-900">กำลังประมวลผล Multi-Bank OCR สเตทเมนต์...</h3>
                   <p className="text-xs text-slate-500 max-w-md mx-auto">
@@ -480,7 +480,7 @@ export default function BankStatementToolView({ initialFile, onClose }: BankStat
               </div>
             ) : (
               <div className="flex flex-col items-center justify-center space-y-4 max-w-xl mx-auto">
-                <div className="w-16 h-16 rounded-2xl bg-teal-50 border border-teal-200 flex items-center justify-center text-teal-600 shadow-xs">
+                <div className="w-16 h-16 rounded-2xl bg-purple-100/75 border border-purple-200/80 flex items-center justify-center text-purple-500 shadow-xs">
                   <FileSpreadsheet size={32} />
                 </div>
                 <div>
@@ -492,7 +492,7 @@ export default function BankStatementToolView({ initialFile, onClose }: BankStat
                   </p>
                 </div>
 
-                <label className="flex items-center gap-2 bg-gradient-to-r from-teal-600 to-emerald-600 hover:from-teal-700 hover:to-emerald-700 text-white px-5 py-2.5 rounded-2xl font-bold text-xs shadow-md transition cursor-pointer">
+                <label className="flex items-center gap-2 bg-gradient-to-r from-purple-400 to-violet-400 hover:from-purple-500 hover:to-violet-500 text-white px-5 py-2.5 rounded-2xl font-bold text-xs shadow-sm shadow-purple-200/80 transition cursor-pointer">
                   <UploadCloud size={16} />
                   <span>เลือกไฟล์สเตทเมนต์จากเครื่อง</span>
                   <input 
@@ -503,10 +503,10 @@ export default function BankStatementToolView({ initialFile, onClose }: BankStat
                   />
                 </label>
 
-                <div className="flex flex-wrap items-center justify-center gap-2 pt-3 text-[11px] text-slate-500">
-                  <span className="bg-slate-100 px-3 py-1 rounded-full font-medium">✓ Auto-Detect ทุกธนาคาร</span>
-                  <span className="bg-slate-100 px-3 py-1 rounded-full font-medium">✓ ตรวจสอบดุลคณิตศาสตร์ 100%</span>
-                  <span className="bg-slate-100 px-3 py-1 rounded-full font-medium">✓ ส่งออก Excel 2 แท็บทันที</span>
+                <div className="flex flex-wrap items-center justify-center gap-2 pt-3 text-[11px] text-purple-700">
+                  <span className="bg-purple-50/90 border border-purple-200/70 px-3 py-1 rounded-full font-medium">✓ Auto-Detect ทุกธนาคาร</span>
+                  <span className="bg-purple-50/90 border border-purple-200/70 px-3 py-1 rounded-full font-medium">✓ ตรวจสอบดุลคณิตศาสตร์ 100%</span>
+                  <span className="bg-purple-50/90 border border-purple-200/70 px-3 py-1 rounded-full font-medium">✓ ส่งออก Excel 2 แท็บทันที</span>
                 </div>
               </div>
             )}
