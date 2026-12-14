@@ -1712,7 +1712,10 @@ export default function PdfTools() {
   const fileKeyMapRef = useRef(new WeakMap<File, string>());
   const fileKeySeqRef = useRef(0);
   const organizeGridRef = useRef<HTMLDivElement>(null);
+  const organizeAddInputRef = useRef<HTMLInputElement>(null);
+  const organizeInsertSlotRef = useRef<number | null>(null);
   const organizeJustDraggedRef = useRef(false);
+  const [isAddingOrganizeFiles, setIsAddingOrganizeFiles] = useState(false);
   const imagesGridRef = useRef<HTMLDivElement>(null);
 
   /** สร้าง React key ที่ไม่ซ้ำกันแน่นอนแม้ผู้ใช้เพิ่มไฟล์ชื่อ/ขนาดเดียวกันหลายครั้ง */
@@ -3399,6 +3402,94 @@ export default function PdfTools() {
     }
   };
 
+  /** เปิดหน้าต่างเลือกไฟล์โดยตรง (เลือกได้หลายไฟล์พร้อมกัน ทั้ง PDF และรูปภาพ) สำหรับโหมดรวมเป็นหน้า */
+  const openOrganizeDirectPicker = (targetSlot: number) => {
+    organizeInsertSlotRef.current = targetSlot;
+    organizeAddInputRef.current?.click();
+  };
+
+  /** เพิ่มไฟล์ PDF/รูปภาพหลายไฟล์พร้อมกันลงตำแหน่งที่เลือกในโหมดรวมเป็นหน้าทันที พร้อมซิงค์เข้า files */
+  const handleOrganizeDirectAddFiles = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const incoming = e.target.files ? Array.from(e.target.files) : [];
+    e.target.value = '';
+    if (incoming.length === 0) return;
+
+    const validFiles = incoming.filter(f => isPdfFile(f) || isImageFile(f));
+    if (validFiles.length === 0) {
+      alert('กรุณาเลือกไฟล์ PDF หรือรูปภาพ (PNG, JPG, WEBP)');
+      return;
+    }
+
+    const requestedSlot = organizeInsertSlotRef.current;
+    organizeInsertSlotRef.current = null;
+    setIsAddingOrganizeFiles(true);
+
+    try {
+      const newPages: PageModel[] = [];
+      const addedPdfFiles: File[] = [];
+      const stamp = Date.now();
+
+      for (let fIdx = 0; fIdx < validFiles.length; fIdx++) {
+        const file = validFiles[fIdx];
+        const regDoc = await documentRegistry.registerDocument(file, pdfjs);
+        if (isPdfFile(file)) {
+          addedPdfFiles.push(file);
+        }
+        for (let pIndex = 0; pIndex < regDoc.pageCount; pIndex++) {
+          const thumb = await documentRegistry.getThumbnail(regDoc.id, pIndex, pdfjs);
+          newPages.push({
+            id: `page_${regDoc.id}_ins${fIdx}_p${pIndex}_${stamp}`,
+            sourceDocumentId: regDoc.id,
+            sourcePageIndex: pIndex,
+            type: regDoc.type === 'image' ? 'inserted_image' : 'inserted_pdf',
+            rotationDelta: 0,
+            label: regDoc.type === 'image' ? file.name : `${file.name} (หน้า ${pIndex + 1})`,
+            thumbnailUrl: thumb || '',
+            originalPageNumber: pIndex + 1,
+          });
+          documentRegistry.addRef(regDoc.id);
+        }
+      }
+
+      if (newPages.length > 0) {
+        const insertAt = Math.max(
+          0,
+          Math.min(requestedSlot ?? organizeDocPages.length, organizeDocPages.length)
+        );
+        const updated = PageReducers.insertPages(organizeDocPages, insertAt, newPages);
+        const newHist = pushHistory(organizeHistory, updated);
+        setOrganizeDocPages(updated);
+        setOrganizeHistory(newHist);
+        setNumPages(updated.length);
+
+        if (organizeAddSlotIndex !== null && insertAt <= organizeAddSlotIndex) {
+          const shifted = organizeAddSlotIndex + newPages.length;
+          setOrganizeAddSlotIndex(shifted >= updated.length ? null : shifted);
+        }
+
+        if (activeTool === 'merge' && addedPdfFiles.length > 0) {
+          const nextFiles = [...files];
+          let changed = false;
+          for (const f of addedPdfFiles) {
+            if (!nextFiles.includes(f)) {
+              nextFiles.push(f);
+              changed = true;
+            }
+          }
+          if (changed) {
+            loadedOrganizeFilesRef.current = nextFiles;
+            setFiles(nextFiles);
+          }
+        }
+      }
+    } catch (err) {
+      console.error('Error adding files directly in merge pages mode:', err);
+      alert('ไม่สามารถอ่านไฟล์บางไฟล์ได้ กรุณาตรวจสอบว่าเป็นไฟล์ PDF หรือรูปภาพที่สมบูรณ์');
+    } finally {
+      setIsAddingOrganizeFiles(false);
+    }
+  };
+
   const resetOrganizePages = () => {
     setOrganizeAddSlotIndex(null);
     if (organizeHistory.past.length > 0) {
@@ -3495,7 +3586,7 @@ export default function PdfTools() {
     (activeTool === 'split' && splitMode === 'ranges' && selectedPages.length === 0 && rangesStr === '') ||
     (activeTool === 'delete' && selectedPages.length === 0 && deleteStr === '') ||
     (activeTool === 'watermark' && wmMode === 'image' && !wmImageFile) ||
-    (isMergePagesMode && (organizeDocPages.length === 0 || isInitializingOrganize)) ||
+    (isMergePagesMode && (organizeDocPages.length === 0 || isInitializingOrganize || isAddingOrganizeFiles)) ||
     (activeTool === 'protect' && (!protectPassword || protectPassword !== protectConfirmPassword)) ||
     (activeTool === 'unlock' && (isCheckingUnlockEncryption || (unlockEncryptionInfo?.status === 'user_password_required' && !unlockPassword))) ||
     (activeTool === 'qr_generator' && !qrResolved.payload) ||
@@ -5137,19 +5228,26 @@ export default function PdfTools() {
                             รีเซ็ต
                           </button>
 
-                          {/* Insert Page Button */}
+                          {/* Insert Page Button (เปิดเลือกหลายไฟล์ได้ทันทีเหมือนรวมเป็นไฟล์) */}
                           <button
                             type="button"
-                            onClick={() => {
-                              setInsertModalState({
-                                isOpen: true,
-                                mode: 'insert',
-                                targetSlot: organizeDocPages.length,
-                              });
-                            }}
-                            className="text-xs px-3.5 py-1.5 bg-gradient-to-r from-purple-400 to-violet-400 hover:from-purple-500 hover:to-violet-500 text-white rounded-xl font-bold flex items-center gap-1.5 transition-colors cursor-pointer shadow-xs"
+                            disabled={isAddingOrganizeFiles}
+                            onClick={() =>
+                              openOrganizeDirectPicker(
+                                getEffectiveMergeAddIndex(organizeDocPages.length, organizeAddSlotIndex)
+                              )
+                            }
+                            className="text-xs px-3.5 py-1.5 bg-gradient-to-r from-purple-400 to-violet-400 hover:from-purple-500 hover:to-violet-500 disabled:opacity-60 text-white rounded-xl font-bold flex items-center gap-1.5 transition-colors cursor-pointer shadow-xs"
                           >
-                            <Plus size={14} /> แทรกหน้าใหม่
+                            {isAddingOrganizeFiles ? (
+                              <>
+                                <RefreshCw size={13} className="animate-spin" /> กำลังเพิ่ม...
+                              </>
+                            ) : (
+                              <>
+                                <Plus size={14} /> แทรกหน้าใหม่
+                              </>
+                            )}
                           </button>
                         </div>
                       </div>
@@ -5179,30 +5277,28 @@ export default function PdfTools() {
                                       role="button"
                                       tabIndex={0}
                                       onClick={() => {
-                                        if (organizeJustDraggedRef.current) return;
-                                        setInsertModalState({
-                                          isOpen: true,
-                                          mode: 'insert',
-                                          targetSlot: addIdx,
-                                        });
+                                        if (organizeJustDraggedRef.current || isAddingOrganizeFiles) return;
+                                        openOrganizeDirectPicker(addIdx);
                                       }}
                                       onKeyDown={(e) => {
                                         if (e.key === 'Enter' || e.key === ' ') {
                                           e.preventDefault();
-                                          setInsertModalState({
-                                            isOpen: true,
-                                            mode: 'insert',
-                                            targetSlot: addIdx,
-                                          });
+                                          if (!isAddingOrganizeFiles) openOrganizeDirectPicker(addIdx);
                                         }
                                       }}
                                       className="pdf-organize-item organize-add-card group bg-white/75 hover:bg-white rounded-2xl p-5 border-2 border-dashed border-purple-300/80 hover:border-purple-400 transition-colors duration-200 flex flex-col items-center justify-center min-h-[276px] cursor-pointer select-none shadow-2xs hover:shadow-md"
                                     >
                                       <div className="w-14 h-14 rounded-2xl bg-purple-50 text-purple-500 border border-purple-200 flex items-center justify-center mb-3 group-hover:scale-105 transition-transform">
-                                        <Plus size={24} aria-hidden="true" />
+                                        {isAddingOrganizeFiles ? (
+                                          <RefreshCw size={22} className="animate-spin" aria-hidden="true" />
+                                        ) : (
+                                          <Plus size={24} aria-hidden="true" />
+                                        )}
                                       </div>
-                                      <span className="text-xs font-extrabold text-slate-800">แทรกหน้าใหม่</span>
-                                      <span className="text-[11px] text-slate-400 mt-1 text-center">คลิกเพิ่ม หรือลากย้ายตำแหน่งได้</span>
+                                      <span className="text-xs font-extrabold text-slate-800">
+                                        {isAddingOrganizeFiles ? 'กำลังเพิ่มหน้า...' : 'เพิ่มไฟล์ / แทรกหน้า'}
+                                      </span>
+                                      <span className="text-[11px] text-slate-400 mt-1 text-center">คลิกเลือกหลายไฟล์ หรือลากย้ายตำแหน่งได้</span>
                                     </div>
                                   );
                                 }
@@ -5258,18 +5354,14 @@ export default function PdfTools() {
                                           <ZoomIn size={13} />
                                         </button>
 
-                                        {/* Insert After */}
+                                        {/* Insert After (เลือกหลายไฟล์แทรกต่อจากหน้านี้ทันที) */}
                                         <button
                                           type="button"
                                           onClick={e => {
                                             e.stopPropagation();
-                                            setInsertModalState({
-                                              isOpen: true,
-                                              mode: 'insert',
-                                              targetSlot: slotIndex + 1,
-                                            });
+                                            openOrganizeDirectPicker(slotIndex + 1);
                                           }}
-                                          title="แทรกหน้าใหม่ต่อจากหน้านี้"
+                                          title="แทรกไฟล์ PDF/รูปภาพต่อจากหน้านี้"
                                           className="p-1 rounded-lg bg-slate-100 hover:bg-purple-100 text-slate-600 hover:text-purple-700 transition-colors cursor-pointer"
                                         >
                                           <Plus size={13} />
@@ -5363,6 +5455,14 @@ export default function PdfTools() {
                           );
                         })()
                       )}
+                      <input
+                        ref={organizeAddInputRef}
+                        type="file"
+                        className="hidden"
+                        accept=".pdf,application/pdf,image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp"
+                        multiple
+                        onChange={handleOrganizeDirectAddFiles}
+                      />
                     </div>
                   )}
 
