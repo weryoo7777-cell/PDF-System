@@ -3511,13 +3511,13 @@ export async function removeBlankPagesPdf(
   const outDoc = await PDFDocument.create();
   const totalPages = srcDoc.getPageCount();
 
-  let blankSet: Set<number>;
-  if (explicitBlankPages !== undefined) {
-    blankSet = new Set(explicitBlankPages.filter(p => p >= 1 && p <= totalPages));
-  } else {
-    const detected = await detectBlankPagesPdf(file, pdfjsInstance, whiteThreshold);
-    blankSet = new Set(detected.blankPages);
-  }
+  // ตรวจจับหน้าว่างจริงเสมอ และตัดเฉพาะหน้าว่างจริงเท่านั้น (ห้ามลบหน้าที่มีเนื้อหาไม่ว่ากรณีใด)
+  const detected = await detectBlankPagesPdf(file, pdfjsInstance, whiteThreshold);
+  const actualBlankSet = new Set(detected.blankPages);
+  const blankSet =
+    explicitBlankPages !== undefined
+      ? new Set(explicitBlankPages.filter(p => p >= 1 && p <= totalPages && actualBlankSet.has(p)))
+      : actualBlankSet;
 
   const removedPages: number[] = [];
   const keepIndices: number[] = [];

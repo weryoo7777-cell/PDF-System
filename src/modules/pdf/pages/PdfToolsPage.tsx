@@ -3020,7 +3020,9 @@ export default function PdfTools() {
           'ซ่อมแซมกู้คืนไฟล์ PDF'
         );
       } else if (activeTool === 'remove_blank') {
-        const result = await removeBlankPagesPdf(files[0], pdfjs, 0.995, selectedPages);
+        // กรองเฉพาะหน้าที่เป็นหน้าว่างจริงเท่านั้น (ห้ามลบหน้าที่มีเนื้อหาเด็ดขาด)
+        const verifiedBlankTargets = selectedPages.filter(p => detectedBlankPages.includes(p));
+        const result = await removeBlankPagesPdf(files[0], pdfjs, 0.995, verifiedBlankTargets);
         setRemoveBlankResult({ removedPages: result.removedPages, remainingCount: result.remainingCount });
         handleProcessSuccess(new Blob([result.pdfBytes as any], { type: 'application/pdf' }), `no_blanks_${files[0].name}`, 'ลบหน้าว่าง PDF');
       } else if (activeTool === 'crop_margins') {
@@ -3593,6 +3595,10 @@ export default function PdfTools() {
   };
 
   const togglePageSelection = (pageNumber: number) => {
+    // ในโหมด "ลบหน้าว่าง" อนุญาตให้ติ๊ก/ยกเลิกได้เฉพาะหน้าที่ระบบตรวจพบว่าเป็นหน้าว่างจริงเท่านั้น (ห้ามเลือกหน้าที่มีเนื้อหา)
+    if (activeTool === 'remove_blank' && !detectedBlankPages.includes(pageNumber)) {
+      return;
+    }
     if (isMergePagesMode) {
       setSelectedPages(prev =>
         prev.includes(pageNumber) ? prev.filter(p => p !== pageNumber) : [...prev, pageNumber]
@@ -3625,7 +3631,7 @@ export default function PdfTools() {
     (activeTool === 'delete' && selectedPages.length === 0 && deleteStr === '') ||
     (activeTool === 'watermark' && wmMode === 'image' && !wmImageFile) ||
     (isMergePagesMode && (organizeDocPages.length === 0 || isInitializingOrganize || isAddingOrganizeFiles)) ||
-    (activeTool === 'remove_blank' && isScanningBlanks) ||
+    (activeTool === 'remove_blank' && (isScanningBlanks || selectedPages.filter(p => detectedBlankPages.includes(p)).length === 0)) ||
     (activeTool === 'protect' && (!protectPassword || protectPassword !== protectConfirmPassword)) ||
     (activeTool === 'unlock' && (isCheckingUnlockEncryption || (unlockEncryptionInfo?.status === 'user_password_required' && !unlockPassword))) ||
     (activeTool === 'qr_generator' && !qrResolved.payload) ||
@@ -6166,6 +6172,8 @@ export default function PdfTools() {
                                       ? 'ring-2 ring-rose-500 bg-rose-50/40 shadow-md cursor-pointer'
                                       : activeTool === 'remove_blank' && isSelected
                                       ? 'ring-2 ring-emerald-500 bg-emerald-50/35 shadow-md -translate-y-0.5 cursor-pointer'
+                                      : activeTool === 'remove_blank' && !detectedBlankPages.includes(pageNumber)
+                                      ? 'border border-white shadow-[0_2px_12px_rgba(15,23,42,0.06)] cursor-default'
                                       : activeTool === 'rotate' && pageRot !== 0
                                       ? `ring-2 ${activeTheme.border} shadow-md cursor-pointer`
                                       : isSelected
@@ -7133,7 +7141,7 @@ export default function PdfTools() {
               {activeTool === 'remove_blank' && (
                 <div className="space-y-4">
                   <div className={`p-4 ${activeTheme.softBg} rounded-2xl border ${activeTheme.border} text-xs text-purple-950 leading-relaxed`}>
-                    ✨ <strong>ตรวจจับหน้าขาวอัตโนมัติ:</strong> ระบบจะสแกนและติ๊กเครื่องหมายถูก <span className="inline-flex items-center justify-center w-4 h-4 rounded-full bg-emerald-500 text-white align-text-bottom"><Check size={10} strokeWidth={3} /></span> บนหน้าที่ว่างเปล่าให้อัตโนมัติ คุณสามารถคลิกการ์ดหน้าเพื่อเพิ่มหรือยกเลิกได้ก่อนลบ
+                    ✨ <strong>ตรวจจับหน้าขาวอัตโนมัติ:</strong> ระบบจะสแกนและติ๊กเครื่องหมายถูก <span className="inline-flex items-center justify-center w-4 h-4 rounded-full bg-emerald-500 text-white align-text-bottom"><Check size={10} strokeWidth={3} /></span> เฉพาะหน้าว่างเปล่าให้อัตโนมัติ (หน้าที่มีเนื้อหาจะไม่ถูกลบ) คุณสามารถคลิกหน้าว่างเพื่อยกเลิกการลบเฉพาะหน้าได้
                   </div>
                   {files.length > 0 && (
                     <div className="p-4 bg-white rounded-2xl border border-slate-200 text-xs space-y-2.5">
@@ -7170,7 +7178,9 @@ export default function PdfTools() {
                         </>
                       ) : (
                         <div className="text-slate-500 font-medium">
-                          ไม่พบหน้าว่างในเอกสารนี้ (ทุกหน้ามีเนื้อหา) — หรือคลิกที่การ์ดหน้าเพื่อเลือกลบเองได้
+                          {detectedBlankPages.length > 0
+                            ? 'ยกเลิกการเลือกหน้าว่างทั้งหมดแล้ว — คลิกหน้าว่างที่ต้องการลบหรือกดปุ่มเลือกหน้าว่างอัตโนมัติ'
+                            : 'ไม่พบหน้าว่างในเอกสารนี้ (ทุกหน้ามีเนื้อหาและจะไม่ถูกลบ)'}
                         </div>
                       )}
                     </div>
