@@ -5595,13 +5595,13 @@ export async function pdfToDocx(
         let units = 0;
         for (const ch of text) {
           if (/[\u0E31\u0E34-\u0E3A\u0E47-\u0E4E]/.test(ch)) continue;
-          if (ch === ' ') units += isThaiDoc ? 0.25 : 0.28;
-          else if (/[เใไโาำๆฯ]/.test(ch)) units += 0.34;
-          else if (/[ฌญฒณศษฬมผพฟ]/.test(ch)) units += 0.51;
-          else if (/[\u0E00-\u0E7F]/.test(ch)) units += 0.44;
-          else if (/[A-Z0-9]/.test(ch)) units += isThaiDoc ? 0.47 : 0.58;
-          else if (/[a-z]/.test(ch)) units += isThaiDoc ? 0.38 : 0.48;
-          else units += 0.26;
+          if (ch === ' ') units += isThaiDoc ? 0.22 : 0.26;
+          else if (/[เใไโาำๆฯ]/.test(ch)) units += 0.31;
+          else if (/[ฌญฒณศษฬมผพฟ]/.test(ch)) units += 0.48;
+          else if (/[\u0E00-\u0E7F]/.test(ch)) units += 0.41;
+          else if (/[A-Z0-9]/.test(ch)) units += isThaiDoc ? 0.43 : 0.56;
+          else if (/[a-z]/.test(ch)) units += isThaiDoc ? 0.34 : 0.46;
+          else units += 0.23;
         }
         return units * fontSize;
       };
@@ -5904,7 +5904,8 @@ export async function pdfToDocx(
 
       for (let i = 0; i < imgData.length; i += 4) {
         const lum = 0.299 * imgData[i] + 0.587 * imgData[i + 1] + 0.114 * imgData[i + 2];
-        const v = lum >= 218 ? 255 : Math.max(0, Math.min(255, Math.round(((lum - 42) / (218 - 42)) * 255)));
+        // ใช้ gamma 1.45 เพื่อคงเส้นบางๆ (เครื่องหมายขีด "-", จุด ".", สระ/วรรณยุกต์ไทย) ให้เข้มขึ้นโดยไม่ลบเส้นจางทิ้ง
+        const v = lum >= 240 ? 255 : Math.max(0, Math.min(255, Math.round(255 * Math.pow(lum / 240, 1.45))));
         imgData[i] = v;
         imgData[i + 1] = v;
         imgData[i + 2] = v;
@@ -5990,23 +5991,33 @@ export async function pdfToDocx(
         const sortedH = words.map(w => w.h).sort((a, b) => a - b);
         const medianWordH = sortedH[Math.floor(sortedH.length / 2)] || 10;
 
-        // กรองคำขยะที่สูงผิดปกติหรือซ้อนอยู่ในภาพกราฟิก/ตราครุฑ (มีหมึกหนาต่อเนื่องเหนือกล่อง > 12pt)
-        const isInsideDenseGraphic = (wd: OcrWord): boolean => {
-          if (wd.text.length > 4 || wd.conf > 85) return false;
-          const px0 = Math.max(0, Math.floor(wd.x0 / sx));
-          const px1 = Math.min(canvas.width - 1, Math.ceil(wd.x1 / sx));
-          const py0 = Math.max(0, Math.floor(wd.y0 / sy));
-          const checkH = Math.round(14 / sy);
-          if (py0 < checkH || px1 <= px0) return false;
-          let darkAbove = 0, totalAbove = 0;
-          for (let py = py0 - checkH; py < py0; py += 2) {
+        // กรองคำขยะที่สูงผิดปกติหรือซ้อนอยู่ในภาพกราฟิก/ตราครุฑ (ตรวจความหนาแน่นหมึกทั้งด้านบนและด้านล่าง > 14pt)
+        const measureBandDarkRatio = (px0: number, px1: number, pyStart: number, pyEnd: number): number => {
+          const yA = Math.max(0, pyStart);
+          const yB = Math.min(canvas.height - 1, pyEnd);
+          if (yB <= yA || px1 <= px0) return 0;
+          let darkPx = 0, totalPx = 0;
+          for (let py = yA; py <= yB; py += 2) {
             const off = py * canvas.width;
             for (let px = px0; px <= px1; px += 2) {
-              totalAbove++;
-              if (imgData[(off + px) * 4] < 180) darkAbove++;
+              totalPx++;
+              if (imgData[(off + px) * 4] < 185) darkPx++;
             }
           }
-          return totalAbove > 0 && darkAbove / totalAbove >= 0.16;
+          return totalPx > 0 ? darkPx / totalPx : 0;
+        };
+
+        const isInsideDenseGraphic = (wd: OcrWord): boolean => {
+          if (wd.text.length > 6 || wd.conf > 88) return false;
+          const px0 = Math.max(0, Math.floor((wd.x0 - 2) / sx));
+          const px1 = Math.min(canvas.width - 1, Math.ceil((wd.x1 + 2) / sx));
+          const py0 = Math.max(0, Math.floor(wd.y0 / sy));
+          const py1 = Math.min(canvas.height - 1, Math.ceil(wd.y1 / sy));
+          const checkH = Math.round(16 / sy);
+          const aboveRatio = measureBandDarkRatio(px0, px1, py0 - checkH, py0 - 1);
+          const belowRatio = measureBandDarkRatio(px0, px1, py1 + 1, py1 + checkH);
+          // หากมีหมึกกราฟิกหนาแน่นติดอยู่ด้านบนหรือด้านล่าง (เช่น ตราครุฑ/โลโก้) และเป็นคำสั้น → ตัดทิ้ง
+          return aboveRatio >= 0.14 || belowRatio >= 0.14;
         };
 
         const cleanWords = words.filter(w =>
@@ -6057,8 +6068,8 @@ export async function pdfToDocx(
         const defaultFont = isThaiDoc ? 'TH Sarabun New' : 'Arial';
 
         const colSplitGap = Math.max(16, medianWordH * 1.45);
-        const thaiSpaceGap = Math.max(3.6, medianWordH * 0.38);
-        const latinSpaceGap = Math.max(1.6, medianWordH * 0.16);
+        const thaiSpaceGap = Math.max(3.4, medianWordH * 0.36);
+        const latinSpaceGap = Math.max(1.0, medianWordH * 0.11);
 
         const estimateSizeFromInk = (text: string, inkH: number): number => {
           if (isThaiDoc) {
@@ -6120,21 +6131,43 @@ export async function pdfToDocx(
         }
         if (segments.length === 0) return [];
 
-        // ประมาณความกว้างข้อความใน Word เพื่อคำนวณขนาดฟอนต์จริงและกันไม่ให้ล้นขอบกระดาษ
+        // ประมาณความกว้างข้อความใน Word ด้วยสัดส่วนจริงของ TH Sarabun New เพื่อคำนวณขนาดฟอนต์ให้ตรงต้นฉบับที่สุด
         const estimateWordWidthPt = (text: string, fontSize: number): number => {
           let units = 0;
           for (const ch of text) {
             if (/[\u0E31\u0E34-\u0E3A\u0E47-\u0E4E]/.test(ch)) continue; // สระบน/ล่าง วรรณยุกต์ ไม่กินความกว้าง
-            if (ch === ' ') units += isThaiDoc ? 0.25 : 0.28;
-            else if (/[เใไโาำๆฯ]/.test(ch)) units += 0.34;
-            else if (/[ฌญฒณศษฬมผพฟ]/.test(ch)) units += 0.51;
-            else if (/[\u0E00-\u0E7F]/.test(ch)) units += 0.44;
-            else if (/[A-Z0-9]/.test(ch)) units += isThaiDoc ? 0.47 : 0.58;
-            else if (/[a-z]/.test(ch)) units += isThaiDoc ? 0.38 : 0.48;
-            else units += 0.26;
+            if (ch === ' ') units += isThaiDoc ? 0.22 : 0.26;
+            else if (/[เใไโาำๆฯ]/.test(ch)) units += 0.31;
+            else if (/[ฌญฒณศษฬมผพฟ]/.test(ch)) units += 0.48;
+            else if (/[\u0E00-\u0E7F]/.test(ch)) units += 0.41;
+            else if (/[A-Z0-9]/.test(ch)) units += isThaiDoc ? 0.43 : 0.56;
+            else if (/[a-z]/.test(ch)) units += isThaiDoc ? 0.34 : 0.46;
+            else units += 0.23;
           }
           return units * fontSize;
         };
+
+        // วัดความหนาแน่นหมึกของแต่ละบรรทัดเพื่อตรวจจับข้อความตัวหนา (เช่น หัวเรื่อง / ชื่อบริษัท)
+        const segInkDensity = (seg: OcrSegment): number => {
+          let dark = 0, total = 0;
+          for (const wd of seg.words) {
+            const px0 = Math.max(0, Math.floor(wd.x0 / sx));
+            const px1 = Math.min(canvas.width - 1, Math.ceil(wd.x1 / sx));
+            const py0 = Math.max(0, Math.floor(wd.y0 / sy));
+            const py1 = Math.min(canvas.height - 1, Math.ceil(wd.y1 / sy));
+            for (let py = py0; py <= py1; py += 2) {
+              const off = py * canvas.width;
+              for (let px = px0; px <= px1; px += 2) {
+                total++;
+                if (imgData[(off + px) * 4] < 170) dark++;
+              }
+            }
+          }
+          return total > 0 ? dark / total : 0;
+        };
+        const densities = segments.map(segInkDensity);
+        const sortedDens = densities.filter(d => d > 0.04).sort((a, b) => a - b);
+        const medInkDensity = sortedDens.length > 0 ? sortedDens[Math.floor(sortedDens.length / 2)] : 0.2;
 
         // คำนวณขนาดตัวอักษรหลักจาก "ความกว้างจริงของบรรทัดยาว" (แก้ปัญหาขนาดฟอนต์ใหญ่เกิน 21.5pt จนล้นขอบกระดาษ)
         const widthDerivedSizes: number[] = [];
@@ -6190,7 +6223,9 @@ export async function pdfToDocx(
         bodySize = Math.max(9.5, Math.min(18, Math.round(bodySize * 2) / 2));
 
         const out: FallbackTextRun[] = [];
-        for (const seg of segments) {
+        for (let segIdx = 0; segIdx < segments.length; segIdx++) {
+          const seg = segments[segIdx];
+          const isBold = densities[segIdx] >= Math.max(0.20, medInkDensity * 1.24);
           // สแน็ปขนาดฟอนต์เข้าหา bodySize เพื่อให้ทั้งหน้าสม่ำเสมอเหมือนต้นฉบับ
           let finalSize = bodySize;
           if (seg.estSize > bodySize * 1.45 && seg.text.length < 40) {
@@ -6201,10 +6236,10 @@ export async function pdfToDocx(
 
           // ลดขนาดตัวอักษรหากข้อความยาวเกินความกว้างต้นฉบับหรือขอบขวาของหน้ากระดาษ (รับประกันไม่ล้นกระดาษ)
           let scaleX: number | undefined;
-          const unitW = estimateWordWidthPt(seg.text, 1);
+          const unitW = estimateWordWidthPt(seg.text, 1) * (isBold ? 1.04 : 1);
           if (unitW > 1.5) {
             const pageRightCap = Math.max(36, pageW - 18 - seg.x0);
-            const maxAllowedW = Math.min(seg.w * 1.03, pageRightCap);
+            const maxAllowedW = Math.min(seg.w * 1.04, pageRightCap);
             const estW = unitW * finalSize;
             if (estW > maxAllowedW) {
               const fitted = Math.max(8.5, Math.floor((maxAllowedW / unitW) * 2) / 2);
@@ -6230,6 +6265,7 @@ export async function pdfToDocx(
             text: seg.text,
             font: defaultFont,
             size: finalSize,
+            bold: isBold,
             scaleX,
             maskBoxes,
           });
