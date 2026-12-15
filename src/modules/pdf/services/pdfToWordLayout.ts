@@ -48,10 +48,22 @@ export interface MaskBox {
   h: number;
 }
 
+export interface FallbackExtractContext {
+  pageIndex: number;
+  pageW: number;
+  pageH: number;
+  /** true เมื่อหน้านี้เป็น PDF สแกนที่มีเลเยอร์ OCR ซ่อนอยู่ (renderMode === 3) */
+  isInvisibleOcrPage: boolean;
+  /** ภาพเรนเดอร์ของหน้าต้นฉบับ (สำหรับวัดพิกัดหมึกจริงและแยกคอลัมน์จากช่องว่างสีขาว) */
+  raster: PageRaster | null;
+  mbX: number;
+  mbY: number;
+}
+
 export interface PdfToWordOptions {
   rasterize: Rasterize;
-  /** สกัดข้อความจาก pdf.js textContent สำหรับบรรทัดที่ชั้น content stream ถอดไม่ได้ */
-  extractFallbackText?: (pageIndex: number, pageW: number, pageH: number) => Promise<FallbackTextRun[]>;
+  /** สกัดข้อความจาก pdf.js textContent สำหรับบรรทัดที่ชั้น content stream ถอดไม่ได้ หรือเลเยอร์ OCR ที่ฝังมากับไฟล์สแกน */
+  extractFallbackText?: (ctx: FallbackExtractContext) => Promise<FallbackTextRun[]>;
   /** สกัดข้อความด้วย OCR (tha+eng) อัตโนมัติสำหรับหน้าภาพสแกนที่ไม่มี Text Layer */
   ocrPage?: (pageIndex: number, pageW: number, pageH: number) => Promise<FallbackTextRun[]>;
   /** เกลี่ย/ปิดข้อความเก่าเฉพาะจุดบนภาพพื้นหลัง PNG ด้วยสีพื้นรอบกล่อง สำหรับข้อความที่มาจาก Fallback/OCR */
@@ -65,9 +77,29 @@ const esc = (s: string) => s.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g, '').replac
 const tw = (pt: number) => Math.max(0, Math.round(pt * 20));
 const emu = (pt: number) => Math.max(0, Math.round(pt * 12700));
 
-/** ชื่อฟอนต์ใน PDF → ชื่อฟอนต์ที่ Word รู้จัก */
-export function wordFontName(pdfName: string): string {
-  let n = pdfName.replace(/^\/?/, '').replace(/^[A-Z]{6}\+/, '').replace(/#20/g, ' ');
+/** ชื่อฟอนต์ใน PDF → ชื่อฟอนต์ที่ Word รู้จัก (กรองชื่อ CSS generic และรหัสภายในของ pdf.js / GlyphLessFont ออก) */
+export function wordFontName(pdfName: string, sampleText = ''): string {
+  const hasThai = /[\u0E00-\u0E7F]/.test(sampleText);
+  const fallbackFont = (generic?: string) => {
+    if (hasThai) return 'TH Sarabun New';
+    if (generic === 'serif') return 'Times New Roman';
+    if (generic === 'monospace') return 'Courier New';
+    return 'Arial';
+  };
+
+  let n = (pdfName || '').trim().replace(/^\/?/, '').replace(/^[A-Z]{6}\+/, '').replace(/#20/g, ' ');
+  const lower = n.toLowerCase();
+  if (!n || lower === 'sans-serif' || lower === 'system-ui' || lower === 'cursive' || lower === 'fantasy') {
+    return fallbackFont('sans-serif');
+  }
+  if (lower === 'serif' || lower === 'monospace') {
+    return fallbackFont(lower);
+  }
+  // ชื่อฟอนต์ภายในของ pdf.js / OCR scanner (เช่น g_d0_f1, GlyphLessFont, F1, TT0, C0_0)
+  if (/^(g_d\d+_f\d+|glyphless|f\d+|tt\d+|c\d+_\d+|t\d+_\d+|identity|unknown)/i.test(n)) {
+    return fallbackFont('sans-serif');
+  }
+
   // ชื่อที่ตัวสร้าง PDF ต่อท้ายด้วยเลข (เช่น pdf-lib: Sarabun-Regular-5883)
   n = n.replace(/-\d+$/, '');
   n = n.replace(/[-,](Bold|Italic|Oblique|BoldItalic|BoldOblique|Regular|Roman|Medium|Light|SemiBold|Black|Heavy|Book)+$/i, '');
@@ -82,7 +114,8 @@ export function wordFontName(pdfName: string): string {
   const key = n.replace(/\s+/g, '');
   if (map[key]) return map[key];
   // CamelCase → แยกคำ (เช่น SegoeUI → Segoe UI)
-  return n.replace(/([a-z])([A-Z])/g, '$1 $2').trim() || 'TH Sarabun New';
+  const cleaned = n.replace(/([a-z])([A-Z])/g, '$1 $2').trim();
+  return cleaned || fallbackFont('sans-serif');
 }
 
 const italicName = (n: string) => /italic|oblique/i.test(n);
@@ -161,10 +194,16 @@ export async function pdfToDocxKeepLayout(input: Uint8Array, o: PdfToWordOptions
     // ------------------------------------------------------------------------
     // ชั้นที่ 1: สกัดและลบข้อความตรงจาก PDF content stream (รองรับฟอนต์ไทย CID/Subset)
     // ------------------------------------------------------------------------
+    let invisibleOcrLines = 0;
+    let visibleLinesCount = 0;
     for (const line of pg.lines) {
       if (!line.glyphs.length || !line.text.trim()) continue;
       if (line.text.includes('\uFFFD')) continue;
-      if (line.glyphs.every(g => g.gs?.renderMode === 3 || g.gs?.renderMode === 7) || invisibleByAlpha(ed, line)) continue;
+      if (line.glyphs.every(g => g.gs?.renderMode === 3 || g.gs?.renderMode === 7) || invisibleByAlpha(ed, line)) {
+        invisibleOcrLines++;
+        continue;
+      }
+      visibleLinesCount++;
       // ข้อความแนวตั้ง/หมุน: คงไว้ในภาพ
       const g0 = line.glyphs.find(g => !g.virtual) ?? line.glyphs[0];
       if (Math.abs(line.bbox[3] - line.bbox[1]) > (g0.height || 10) * 3) continue;
@@ -207,7 +246,7 @@ export async function pdfToDocxKeepLayout(input: Uint8Array, o: PdfToWordOptions
           w,
           h: lineH,
           text,
-          font: wordFontName(gr.font.displayName || gr.font.baseFont),
+          font: wordFontName(gr.font.displayName || gr.font.baseFont, text),
           size,
           bold: glyphBold(gr),
           italic: italicName(gr.font.displayName ?? ''),
@@ -218,29 +257,47 @@ export async function pdfToDocxKeepLayout(input: Uint8Array, o: PdfToWordOptions
     }
 
     // ------------------------------------------------------------------------
-    // ชั้นที่ 2: pdf.js Text-Layer Fallback — เก็บตกข้อความทุกบรรทัดที่ชั้นที่ 1 ถอดไม่ได้
+    // ชั้นที่ 2: pdf.js Text-Layer Fallback — เก็บตกข้อความที่ชั้นที่ 1 ถอดไม่ได้
+    // และจัดการเลเยอร์ OCR ซ่อนตัว (renderMode === 3) ที่ฝังมากับไฟล์สแกนอย่างชาญฉลาด
     // ------------------------------------------------------------------------
+    const isInvisibleOcrPage = visibleLinesCount === 0 && invisibleOcrLines > 0;
     if (o.extractFallbackText) {
       try {
-        const fbRuns = await o.extractFallbackText(p, W, H);
+        const fbRuns = await o.extractFallbackText({
+          pageIndex: p,
+          pageW: W,
+          pageH: H,
+          isInvisibleOcrPage,
+          raster,
+          mbX: mb.x,
+          mbY: mb.y,
+        });
         for (const r of fbRuns) {
           const text = r.text.trim();
           if (!text) continue;
           const candBox = { x: Math.max(0, r.x), top: Math.max(0, r.top), w: Math.max(8, r.w), h: Math.max(6, r.h) };
-          if (framesByPage[p].some(existing => boxesOverlapSignificantly(existing, candBox))) {
+          if (!isInvisibleOcrPage && framesByPage[p].some(existing => boxesOverlapSignificantly(existing, candBox))) {
             continue;
           }
-          const size = Math.max(5, Math.min(200, r.size || 11));
-          const color = r.color || sampleColorFromRaster(raster, H, mb.x, mb.y, candBox.x, candBox.top, candBox.w, candBox.h);
-          const w = Math.min(Math.max(candBox.w * 1.15 + size * 0.6, size * 2), Math.max(20, W - candBox.x));
-          const lineH = Math.max(candBox.h, size * 1.25);
+          const size = Math.max(6, Math.min(200, r.size || 14));
+          const sampleBox = r.maskBoxes && r.maskBoxes.length > 0
+            ? {
+                x: Math.min(...r.maskBoxes.map(b => b.x)),
+                top: Math.min(...r.maskBoxes.map(b => b.top)),
+                w: Math.max(...r.maskBoxes.map(b => b.x + b.w)) - Math.min(...r.maskBoxes.map(b => b.x)),
+                h: Math.max(...r.maskBoxes.map(b => b.top + b.h)) - Math.min(...r.maskBoxes.map(b => b.top)),
+              }
+            : candBox;
+          const color = r.color || sampleColorFromRaster(raster, H, mb.x, mb.y, sampleBox.x, sampleBox.top, sampleBox.w, sampleBox.h);
+          const w = Math.min(Math.max(candBox.w * 1.15 + size * 0.8, size * 2), Math.max(20, W - candBox.x - 2));
+          const lineH = Math.max(candBox.h, size * 1.15);
           framesByPage[p].push({
             x: candBox.x,
             top: candBox.top,
             w,
             h: lineH,
             text,
-            font: r.font ? wordFontName(r.font) : 'TH Sarabun New',
+            font: wordFontName(r.font || '', text),
             size,
             bold: Boolean(r.bold),
             italic: Boolean(r.italic),
@@ -308,7 +365,25 @@ export async function pdfToDocxKeepLayout(input: Uint8Array, o: PdfToWordOptions
       }
     }
 
-    pages.push({ w: W, h: H, frames: framesByPage[p], bg: null });
+    // ขยายความกว้างกล่องข้อความ (cx) ให้พอดีกับพื้นที่ว่างด้านขวาถึงคอลัมน์ถัดไป/ขอบกระดาษ
+    // เพื่อให้ Microsoft Word ไม่ตัดคำท้ายบรรทัดลงมาซ้อนทับบรรทัดล่างโดยไม่ตั้งใจ
+    const pageFrames = framesByPage[p];
+    for (let i = 0; i < pageFrames.length; i++) {
+      const f = pageFrames[i];
+      let nextLeft = W - 2;
+      for (let j = 0; j < pageFrames.length; j++) {
+        if (i === j) continue;
+        const oF = pageFrames[j];
+        const vertOverlap = Math.min(f.top + f.h, oF.top + oF.h) - Math.max(f.top, oF.top);
+        if (vertOverlap > Math.min(f.h, oF.h) * 0.35 && oF.x > f.x + 4 && oF.x < nextLeft) {
+          nextLeft = oF.x - 2;
+        }
+      }
+      const maxRoom = Math.max(f.w, nextLeft - f.x);
+      f.w = Math.min(maxRoom, Math.max(f.w, f.w * 1.2 + f.size * 1.5));
+    }
+
+    pages.push({ w: W, h: H, frames: pageFrames, bg: null });
   }
 
   // ลบข้อความที่แยกออกมาในชั้นที่ 1 ออกจากต้นทาง → ภาพพื้นหลัง (เส้น กรอบ สี รูป คงเดิม)

@@ -5,7 +5,7 @@ import {
 } from 'pdf-lib';
 import JSZip from 'jszip';
 import { renderXlsxToPdf, renderCsvToPdf, renderOdsToPdf } from './excelToPdfRender';
-import { pdfToDocxKeepLayout, type FallbackTextRun, type MaskBox } from './pdfToWordLayout';
+import { pdfToDocxKeepLayout, type FallbackTextRun, type FallbackExtractContext, type MaskBox } from './pdfToWordLayout';
 import { renderDocxToPdf } from './docxToPdfRender';
 import { renderPptxToPdf } from './pptxToPdfRender';
 import pako from 'pako';
@@ -5275,7 +5275,8 @@ export async function pdfToDocx(
       m1[1] * m2[4] + m1[3] * m2[5] + m1[5],
     ];
 
-    const extractFallbackText = async (pageIndex: number, pageW: number, pageH: number): Promise<FallbackTextRun[]> => {
+    const extractFallbackText = async (ctx: FallbackExtractContext): Promise<FallbackTextRun[]> => {
+      const { pageIndex, pageW, pageH, isInvisibleOcrPage, raster } = ctx;
       const doc = await getDoc(bytes);
       const page = await doc.getPage(pageIndex + 1);
       const vp = page.getViewport({ scale: 1, rotation: 0 });
@@ -5298,6 +5299,7 @@ export async function pdfToDocx(
       }
 
       const raw: RawItem[] = [];
+      let genericFontCount = 0;
       for (const it of (tc.items || []) as any[]) {
         if (!it || typeof it.str !== 'string' || !it.str.trim()) continue;
         const m = Array.isArray(it.transform) && it.transform.length === 6 ? it.transform : [1, 0, 0, 1, 0, 0];
@@ -5313,6 +5315,9 @@ export async function pdfToDocx(
         const h = Math.max(size * 1.15, (typeof it.height === 'number' && it.height > 0 ? it.height : rawSize) * sy);
         const fontKey = String(it.fontName || '');
         const fontFamily = styles[fontKey]?.fontFamily || fontKey;
+        if (/^(sans-serif|serif|monospace|g_d\d+_f\d+|glyphless)/i.test(fontFamily) || /glyphless/i.test(fontKey)) {
+          genericFontCount++;
+        }
         const bold = /bold|black|heavy|semibold|demi/i.test(fontKey) || /bold/i.test(fontFamily);
         const italic = /italic|oblique/i.test(fontKey) || /italic|oblique/i.test(fontFamily);
         raw.push({ x, baselineY, top, w, h, size, text: it.str, font: fontFamily || fontKey, bold, italic });
@@ -5320,25 +5325,209 @@ export async function pdfToDocx(
 
       if (raw.length === 0) return [];
 
+      // ตรวจจับว่าเป็นเลเยอร์ OCR ซ่อนตัวจากเครื่องสแกน (renderMode === 3) ซึ่งขนาดฟอนต์ใน transform มักเพี้ยนแกว่ง
+      const isOcrLayer = isInvisibleOcrPage || (genericFontCount / raw.length >= 0.9 && raw.some(r => r.size > 24) && raw.some(r => r.size < 8));
+
+      // ช่วยสแกนพิกเซลหมึกจริงจากภาพต้นฉบับ (raster) เพื่อวัดความสูงจริงและแยกคอลัมน์จากช่องว่างสีขาว
+      const rW = raster?.width || 0;
+      const rH = raster?.height || 0;
+      const rData = raster?.data || null;
+      const rxScale = rW > 0 ? rW / Math.max(1, pageW) : 0;
+      const ryScale = rH > 0 ? rH / Math.max(1, pageH) : 0;
+
+      const isTallGraphicCol = (px: number, py0: number, py1: number): boolean => {
+        // คอลัมน์ที่มีหมึกต่อเนื่องขึ้นไปเหนือกล่องข้อความ > 10pt (เช่น หางครุฑ โลโก้ หรือเส้นตารางแนวตั้ง) ไม่ใช่ตัวอักษร
+        const checkPx = Math.max(4, Math.round(10 * ryScale));
+        if (py0 < checkPx) return false;
+        let topDark = 0;
+        for (let dy = 1; dy <= checkPx; dy += 2) {
+          const idx = ((py0 - dy) * rW + px) * 4;
+          if (rData![idx] * 0.299 + rData![idx + 1] * 0.587 + rData![idx + 2] * 0.114 < 205) topDark++;
+        }
+        if (topDark < Math.ceil(checkPx / 4)) return false;
+        // ตรวจว่ามีหมึกเชื่อมต่อที่ขอบบนของกล่องข้อความด้วย
+        for (let py = py0; py <= Math.min(py1, py0 + 3); py++) {
+          const idx = (py * rW + px) * 4;
+          if (rData![idx] * 0.299 + rData![idx + 1] * 0.587 + rData![idx + 2] * 0.114 < 205) return true;
+        }
+        return false;
+      };
+
+      const snapInkBox = (x0: number, y0: number, x1: number, y1: number) => {
+        if (!rData || rW === 0 || rH === 0) return { x0, y0, x1, y1, found: false };
+        const px0 = Math.max(0, Math.floor(x0 * rxScale));
+        const px1 = Math.min(rW - 1, Math.ceil(x1 * rxScale));
+        const py0 = Math.max(0, Math.floor((y0 - 2) * ryScale));
+        const py1 = Math.min(rH - 1, Math.ceil((y1 + 2) * ryScale));
+        if (px1 <= px0 || py1 <= py0) return { x0, y0, x1, y1, found: false };
+        let minX = px1, maxX = px0, minY = py1, maxY = py0, darkCount = 0;
+        for (let px = px0; px <= px1; px++) {
+          if (isTallGraphicCol(px, py0, py1)) continue;
+          for (let py = py0; py <= py1; py++) {
+            const idx = (py * rW + px) * 4;
+            if (rData[idx] * 0.299 + rData[idx + 1] * 0.587 + rData[idx + 2] * 0.114 < 205) {
+              darkCount++;
+              if (px < minX) minX = px;
+              if (px > maxX) maxX = px;
+              if (py < minY) minY = py;
+              if (py > maxY) maxY = py;
+            }
+          }
+        }
+        if (darkCount < 4 || maxX <= minX || maxY <= minY) return { x0, y0, x1, y1, found: false };
+        return {
+          x0: minX / rxScale,
+          y0: minY / ryScale,
+          x1: (maxX + 1) / rxScale,
+          y1: (maxY + 1) / ryScale,
+          found: true,
+        };
+      };
+
+      const findWideWhiteGap = (x0: number, y0: number, x1: number, y1: number, minGapPt: number) => {
+        if (!rData || rW === 0 || rH === 0) return null;
+        const px0 = Math.max(0, Math.floor(x0 * rxScale));
+        const px1 = Math.min(rW - 1, Math.ceil(x1 * rxScale));
+        const py0 = Math.max(0, Math.floor(y0 * ryScale));
+        const py1 = Math.min(rH - 1, Math.ceil(y1 * ryScale));
+        const minGapPx = Math.ceil(minGapPt * rxScale);
+        if (px1 - px0 < minGapPx + 10 || py1 <= py0) return null;
+
+        const hasInkCol = new Uint8Array(px1 - px0 + 1);
+        for (let px = px0; px <= px1; px++) {
+          if (isTallGraphicCol(px, py0, py1)) continue;
+          let dark = 0;
+          for (let py = py0; py <= py1; py++) {
+            const idx = (py * rW + px) * 4;
+            if (rData[idx] * 0.299 + rData[idx + 1] * 0.587 + rData[idx + 2] * 0.114 < 205) dark++;
+          }
+          if (dark >= 1) hasInkCol[px - px0] = 1;
+        }
+
+        // หาขอบซ้าย/ขวาที่มีหมึกจริง
+        let firstInk = -1, lastInk = -1;
+        for (let i = 0; i < hasInkCol.length; i++) {
+          if (hasInkCol[i]) {
+            if (firstInk < 0) firstInk = i;
+            lastInk = i;
+          }
+        }
+        if (firstInk < 0 || lastInk - firstInk < minGapPx + 6) return null;
+
+        // หาช่องว่างสีขาวที่กว้างที่สุดระหว่างหมึกซ้ายและหมึกขวา
+        let bestStart = -1, bestLen = 0, runStart = -1;
+        for (let i = firstInk; i <= lastInk; i++) {
+          if (!hasInkCol[i]) {
+            if (runStart < 0) runStart = i;
+          } else {
+            if (runStart >= 0) {
+              const len = i - runStart;
+              if (len >= minGapPx && len > bestLen) {
+                bestLen = len;
+                bestStart = runStart;
+              }
+              runStart = -1;
+            }
+          }
+        }
+        if (bestStart < 0) return null;
+        return {
+          leftX0: (px0 + firstInk) / rxScale,
+          leftX1: (px0 + bestStart) / rxScale,
+          rightX0: (px0 + bestStart + bestLen) / rxScale,
+          rightX1: (px0 + lastInk + 1) / rxScale,
+        };
+      };
+
+      const baseCharCount = (s: string) => s.replace(/[\u0E31\u0E34-\u0E3A\u0E47-\u0E4E]/g, '').length;
+
+      // ใช้ค่ากลางความสูงสำหรับจัดบรรทัด (ไม่ให้รายการที่ขนาดเพี้ยน 26pt ดึงบรรทัดอื่นมารวมมั่ว)
+      const normalSizes = raw.map(r => r.size).filter(s => s >= 6 && s <= 26).sort((a, b) => a - b);
+      const refMedSize = normalSizes.length > 0 ? normalSizes[Math.floor(normalSizes.length / 2)] : 12;
+
       // จัดกลุ่มตามบรรทัดแนวนอน (baselineY ใกล้เคียงกัน)
       raw.sort((a, b) => a.baselineY - b.baselineY || a.x - b.x);
       const lines: RawItem[][] = [];
       for (const item of raw) {
         let matched: RawItem[] | null = null;
+        const tol = isOcrLayer ? Math.max(4.5, refMedSize * 0.48) : Math.max(4, Math.min(item.size, refMedSize) * 0.45);
         for (let i = lines.length - 1; i >= 0; i--) {
           const ref = lines[i][0];
-          if (Math.abs(item.baselineY - ref.baselineY) <= Math.max(item.size, ref.size) * 0.45) {
+          if (Math.abs(item.baselineY - ref.baselineY) <= tol) {
             matched = lines[i];
             break;
           }
-          if (item.baselineY - ref.baselineY > Math.max(item.size, ref.size) * 1.5) break;
+          if (item.baselineY - ref.baselineY > tol * 3) break;
         }
         if (matched) matched.push(item);
         else lines.push([item]);
       }
 
-      // แยกคอลัมน์ในแต่ละบรรทัดเมื่อช่องว่างกว้างกว่า 1.6x ของขนาดฟอนต์ (รักษาคอลัมน์ตาราง)
-      const runs: FallbackTextRun[] = [];
+      interface ChunkOut {
+        x0: number;
+        top: number;
+        x1: number;
+        bottom: number;
+        text: string;
+        font: string;
+        size: number;
+        bold: boolean;
+        italic: boolean;
+      }
+
+      const chunks: ChunkOut[] = [];
+      const pushSplitChunks = (c: ChunkOut, depth = 0) => {
+        // สำหรับเลเยอร์ OCR ซ่อนตัว: หากกล่องกว้างและมีช่องว่างสีขาวบนภาพสแกนจริง (>= 20pt) ให้แยกคอลัมน์ซ้าย/ขวาออกทันที
+        if (isOcrLayer && depth < 3 && c.x1 - c.x0 >= 80 && c.text.includes(' ')) {
+          const gap = findWideWhiteGap(c.x0, c.top, c.x1, c.bottom, 20);
+          if (gap) {
+            const leftW = Math.max(1, gap.leftX1 - gap.leftX0);
+            const rightW = Math.max(1, gap.rightX1 - gap.rightX0);
+            const targetFrac = leftW / (leftW + rightW);
+            const totalBase = Math.max(1, baseCharCount(c.text));
+            let bestPos = -1;
+            let bestDiff = Infinity;
+            for (let idx = 0; idx < c.text.length; idx++) {
+              if (c.text[idx] !== ' ') continue;
+              const leftPart = c.text.slice(0, idx).trim();
+              const rightPart = c.text.slice(idx + 1).trim();
+              if (!leftPart || !rightPart) continue;
+              const frac = baseCharCount(leftPart) / totalBase;
+              const diff = Math.abs(frac - targetFrac);
+              if (diff < bestDiff) {
+                bestDiff = diff;
+                bestPos = idx;
+              }
+            }
+            if (bestPos > 0) {
+              const leftText = c.text.slice(0, bestPos).trim();
+              const rightText = c.text.slice(bestPos + 1).trim();
+              const lSnap = snapInkBox(gap.leftX0, c.top, gap.leftX1, c.bottom);
+              const rSnap = snapInkBox(gap.rightX0, c.top, gap.rightX1, c.bottom);
+              pushSplitChunks({
+                ...c,
+                text: leftText,
+                x0: lSnap.x0,
+                top: lSnap.found ? lSnap.y0 : c.top,
+                x1: lSnap.x1,
+                bottom: lSnap.found ? lSnap.y1 : c.bottom,
+              }, depth + 1);
+              pushSplitChunks({
+                ...c,
+                text: rightText,
+                x0: rSnap.x0,
+                top: rSnap.found ? rSnap.y0 : c.top,
+                x1: rSnap.x1,
+                bottom: rSnap.found ? rSnap.y1 : c.bottom,
+              }, depth + 1);
+              return;
+            }
+          }
+        }
+        chunks.push(c);
+      };
+
+      const colSplitGap = Math.max(16, refMedSize * 1.5);
       for (const line of lines) {
         line.sort((a, b) => a.x - b.x);
         let cur: RawItem[] = [line[0]];
@@ -5354,7 +5543,8 @@ export async function pdfToDocx(
             if (i > 0) {
               const prev = chunk[i - 1];
               const gap = c.x - (prev.x + prev.w);
-              if (gap > Math.max(prev.size, c.size) * 0.22 && !text.endsWith(' ') && !c.text.startsWith(' ')) {
+              const spThreshold = isOcrLayer ? Math.max(2, refMedSize * 0.2) : Math.max(prev.size, c.size) * 0.22;
+              if (gap > spThreshold && !text.endsWith(' ') && !c.text.startsWith(' ')) {
                 text += ' ';
               }
             }
@@ -5365,13 +5555,13 @@ export async function pdfToDocx(
             bottom = Math.max(bottom, c.top + c.h);
             if (c.size > maxSize) maxSize = c.size;
           }
-          const cleaned = text.trim();
+          const cleaned = text.replace(/\s+/g, ' ').trim();
           if (!cleaned) return;
-          runs.push({
-            x: x0,
+          pushSplitChunks({
+            x0,
             top,
-            w: Math.max(8, x1 - x0),
-            h: Math.max(maxSize * 1.15, bottom - top),
+            x1: Math.max(x0 + 8, x1),
+            bottom: Math.max(top + 6, bottom),
             text: cleaned,
             font: chunk[0].font,
             size: maxSize,
@@ -5384,7 +5574,8 @@ export async function pdfToDocx(
           const prev = cur[cur.length - 1];
           const next = line[i];
           const gap = next.x - (prev.x + prev.w);
-          if (gap > Math.max(prev.size, next.size) * 1.6) {
+          const splitThreshold = isOcrLayer ? colSplitGap : Math.max(prev.size, next.size) * 1.6;
+          if (gap > splitThreshold) {
             flushChunk(cur);
             cur = [next];
           } else {
@@ -5393,7 +5584,189 @@ export async function pdfToDocx(
         }
         flushChunk(cur);
       }
-      return runs;
+
+      if (chunks.length === 0) return [];
+
+      const totalChars = chunks.reduce((s, c) => s + c.text.length, 0);
+      const thaiChars = chunks.reduce((s, c) => s + (c.text.match(/[\u0E00-\u0E7F]/g)?.length || 0), 0);
+      const isThaiDoc = totalChars > 0 && thaiChars / totalChars >= 0.2;
+
+      const estimateWordWidthPt = (text: string, fontSize: number): number => {
+        let units = 0;
+        for (const ch of text) {
+          if (/[\u0E31\u0E34-\u0E3A\u0E47-\u0E4E]/.test(ch)) continue;
+          if (ch === ' ') units += isThaiDoc ? 0.24 : 0.28;
+          else if (/[เใไโาำๆฯ]/.test(ch)) units += 0.32;
+          else if (/[ฌญฒณศษฬ]/.test(ch)) units += 0.52;
+          else if (/[\u0E00-\u0E7F]/.test(ch)) units += 0.42;
+          else if (/[A-Z0-9]/.test(ch)) units += isThaiDoc ? 0.45 : 0.58;
+          else if (/[a-z]/.test(ch)) units += isThaiDoc ? 0.36 : 0.48;
+          else units += 0.26;
+        }
+        return units * fontSize;
+      };
+
+      // โหมดเลเยอร์ OCR ซ่อนตัว (3 Tr): ใช้พิกัดหมึกจริงจากภาพสแกน + ปรับขนาดฟอนต์ให้สม่ำเสมอทั้งหน้า + กันบรรทัดซ้อน
+      if (isOcrLayer) {
+        const defaultFont = isThaiDoc ? 'TH Sarabun New' : 'Arial';
+        const estimateSizeFromInk = (text: string, inkH: number): number => {
+          if (isThaiDoc) {
+            const hasUpperTone = /[\u0E48-\u0E4C]/.test(text);
+            const hasLowerVowel = /[\u0E38\u0E39\u0E0E\u0E0F]/.test(text);
+            const hasUpperVowelOrTall = /[\u0E31\u0E34-\u0E37\u0E47ปฝฟใไโA-Z0-9]/.test(text);
+            let factor = 0.45;
+            if (hasUpperTone && hasLowerVowel) factor = 0.78;
+            else if (hasUpperTone || hasLowerVowel) factor = 0.67;
+            else if (hasUpperVowelOrTall) factor = 0.56;
+            return Math.max(9.5, Math.min(36, inkH / factor));
+          }
+          const hasDesc = /[gjpqy]/.test(text);
+          const hasAsc = /[A-Z0-9bdfhklt]/.test(text);
+          const factor = hasDesc && hasAsc ? 0.9 : (hasAsc || hasDesc ? 0.72 : 0.54);
+          return Math.max(8, Math.min(36, inkH / factor));
+        };
+
+        interface SnappedSeg {
+          text: string;
+          x0: number;
+          y0: number;
+          x1: number;
+          y1: number;
+          w: number;
+          h: number;
+          estSize: number;
+          maskBox: MaskBox;
+        }
+
+        const segs: SnappedSeg[] = chunks.map(c => {
+          const snap = snapInkBox(c.x0, c.top, c.x1, c.bottom);
+          const x0 = snap.found ? snap.x0 : c.x0;
+          const y0 = snap.found ? snap.y0 : c.top;
+          const x1 = snap.found ? snap.x1 : c.x1;
+          const y1 = snap.found ? snap.y1 : c.bottom;
+          const w = Math.max(8, x1 - x0);
+          const h = Math.max(5, y1 - y0);
+          return {
+            text: c.text,
+            x0,
+            y0,
+            x1,
+            y1,
+            w,
+            h,
+            estSize: estimateSizeFromInk(c.text, h),
+            maskBox: { x: x0, top: y0, w, h },
+          };
+        });
+
+        // คำนวณขนาดตัวอักษรหลักของหน้า (weighted median + line step)
+        const weighted: number[] = [];
+        for (const s of segs) {
+          if (s.text.length < 3 || s.h > 28) continue;
+          const wt = Math.min(20, Math.max(1, Math.round(s.text.length / 4)));
+          for (let k = 0; k < wt; k++) weighted.push(s.estSize);
+        }
+        weighted.sort((a, b) => a - b);
+        let bodySize = weighted.length > 0 ? weighted[Math.floor(weighted.length / 2)] : (isThaiDoc ? 15.5 : 11);
+
+        const steps: number[] = [];
+        const byY = [...segs].sort((a, b) => a.y1 - b.y1);
+        for (let i = 1; i < byY.length; i++) {
+          const prev = byY[i - 1], cur = byY[i];
+          const hOverlap = Math.min(prev.x1, cur.x1) - Math.max(prev.x0, cur.x0);
+          const dy = cur.y1 - prev.y1;
+          if (hOverlap > 35 && dy >= 10 && dy <= 32) steps.push(dy);
+        }
+        if (steps.length >= 3) {
+          steps.sort((a, b) => a - b);
+          const medStep = steps[Math.floor(steps.length / 2)];
+          const stepSize = medStep / (isThaiDoc ? 1.26 : 1.22);
+          if (stepSize >= bodySize * 0.72 && stepSize <= bodySize * 1.32) {
+            bodySize = bodySize * 0.6 + stepSize * 0.4;
+          }
+        }
+        bodySize = Math.max(10, Math.min(20, Math.round(bodySize * 2) / 2));
+
+        const runs: FallbackTextRun[] = segs.map(s => {
+          let finalSize = bodySize;
+          if (s.estSize > bodySize * 1.38) {
+            finalSize = Math.min(bodySize * 1.55, Math.round(s.estSize * 2) / 2);
+          } else if (s.estSize < bodySize * 0.68) {
+            finalSize = Math.max(9.5, Math.round(s.estSize * 2) / 2);
+          }
+
+          // ปรับสัดส่วนความกว้างตัวอักษร <w:w> ให้พอดีกับความกว้างบรรทัดจริงบนภาพสแกน (ป้องกันการตัดบรรทัดซ้อนใน Word)
+          let scaleX: number | undefined;
+          if (s.text.length >= 5) {
+            const estW = estimateWordWidthPt(s.text, finalSize);
+            if (estW > s.w * 0.98) {
+              const ratio = (s.w * 0.96) / estW;
+              if (ratio >= 0.78) {
+                scaleX = Math.max(78, Math.round(ratio * 100));
+              } else {
+                finalSize = Math.max(9, Math.round(finalSize * Math.max(0.75, ratio / 0.84) * 2) / 2);
+                scaleX = 84;
+              }
+            }
+          }
+
+          const hasDescender = /[\u0E38\u0E39\u0E0E\u0E0Fgjpqy]/.test(s.text);
+          const baselineY = s.y1 - finalSize * (hasDescender ? 0.14 : 0.02);
+          const top = Math.max(0, baselineY - finalSize * (isThaiDoc ? 0.86 : 0.88));
+          return {
+            x: s.x0,
+            top,
+            w: s.w,
+            h: Math.max(s.h, finalSize * 1.12),
+            text: s.text,
+            font: defaultFont,
+            size: finalSize,
+            scaleX,
+            maskBoxes: [s.maskBox],
+          };
+        });
+
+        // ป้องกันบรรทัดซ้อนทับกันในแนวตั้ง
+        runs.sort((a, b) => a.top - b.top || a.x - b.x);
+        for (let i = 1; i < runs.length; i++) {
+          const cur = runs[i];
+          for (let j = i - 1; j >= Math.max(0, i - 6); j--) {
+            const prev = runs[j];
+            const hOverlap = Math.min(prev.x + prev.w, cur.x + cur.w) - Math.max(prev.x, cur.x);
+            if (hOverlap > 14 && cur.top < prev.top + prev.size * 0.9) {
+              // หากไม่ได้อยู่คนละคอลัมน์ในแถวเดียวกัน ให้ขยับลงเล็กน้อยไม่ให้ซ้อน
+              cur.top = prev.top + prev.size * 0.94;
+            }
+          }
+        }
+        return runs;
+      }
+
+      // โหมดข้อความดิจิทัลปกติ (Stage 2 fallback สำหรับข้อความที่ Stage 1 ถอดไม่ได้)
+      return chunks.map(c => {
+        const w = Math.max(8, c.x1 - c.x0);
+        const h = Math.max(c.size * 1.15, c.bottom - c.top);
+        let scaleX: number | undefined;
+        if (c.text.length >= 6) {
+          const estW = estimateWordWidthPt(c.text, c.size);
+          if (estW > w * 1.04) {
+            const ratio = (w * 0.98) / estW;
+            if (ratio >= 0.8) scaleX = Math.max(80, Math.round(ratio * 100));
+          }
+        }
+        return {
+          x: c.x0,
+          top: c.top,
+          w,
+          h,
+          text: c.text,
+          font: c.font,
+          size: c.size,
+          bold: c.bold,
+          italic: c.italic,
+          scaleX,
+        };
+      });
     };
 
     const maskBoxesOnPng = async (png: Uint8Array, pageW: number, pageH: number, boxes: MaskBox[]): Promise<Uint8Array> => {
