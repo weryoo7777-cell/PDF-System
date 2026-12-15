@@ -483,14 +483,21 @@ function joinTokensClean(tokens: TextToken[]): string {
     const cur = sorted[i];
     const dy = Math.abs((cur.y0 + cur.y1) / 2 - (prev.y0 + prev.y1) / 2);
     const medH = Math.max(6, (prev.size + cur.size) / 2);
-    if (dy > medH * 0.6) {
+    if (dy > medH * 0.65) {
       out += ' ' + cur.text;
       continue;
     }
     const gap = cur.x0 - prev.x1;
     const prevThai = /[\u0E00-\u0E7F]$/.test(prev.text);
     const curThai = /^[\u0E00-\u0E7F]/.test(cur.text);
-    const needSpace = prevThai && curThai ? gap >= Math.max(3.2, medH * 0.34) : gap >= Math.max(1.0, medH * 0.12);
+    const prevThaiOrDot = /[\u0E00-\u0E7F.]$/.test(prev.text);
+    const curThaiOrDot = /^[\u0E00-\u0E7F.]/.test(cur.text);
+    const needSpace =
+      prevThai && curThai
+        ? gap >= Math.max(4, medH * 0.45)
+        : prevThaiOrDot && curThaiOrDot
+        ? gap >= Math.max(3.5, medH * 0.35)
+        : gap >= Math.max(1.5, medH * 0.16);
     out += (needSpace ? ' ' : '') + cur.text;
   }
   return out.replace(/\s+/g, ' ').trim();
@@ -522,9 +529,58 @@ function normalizeCellText(raw: string): string {
   let s = raw.replace(/\s+/g, ' ').trim();
   // ลบเส้นขอบที่อาจหลุดติดขอบซ้าย/ขวา
   s = s.replace(/^[|_[\]]+\s*/, '').replace(/\s*[|_[\]]+$/, '').trim();
-  s = s.replace(/(\d)\s*,\s*(\d{3})/g, '$1,$2');
-  s = s.replace(/(\d)\s*\.\s*(\d{2})$/g, '$1.$2');
-  return s;
+  // แก้เว้นวรรคหลุดกลางคำย่อและคำไทยพื้นฐานจาก OCR
+  s = s
+    .replace(/บ\s*จ\s*ก\s*\.\s*/g, 'บจก.')
+    .replace(/ห\s*จ\s*ก\s*\.\s*/g, 'หจก.')
+    .replace(/บ\s*ม\s*จ\s*\.\s*/g, 'บมจ.')
+    .replace(/บ\s+ริ\s*ษั\s*ท/g, 'บริษัท')
+    .replace(/จำ\s+กั\s*ด/g, 'จำกัด')
+    .replace(/ประ\s+จำ\s*เดือน/g, 'ประจำเดือน')
+    .replace(/ว\s*\.?\s*ด\s*\.?\s*ป\s*\.*/g, 'ว.ด.ป')
+    .replace(/(\d)\s*,\s*(\d{3})/g, '$1,$2')
+    .replace(/(\d)\s*\.\s*(\d{2})$/g, '$1.$2');
+  return s.trim();
+}
+
+/** กู้คืนรูปแบบวันที่ไทย dd/mm/yy เมื่อ OCR อ่านเครื่องหมาย "/" เป็นเลข 7 หรือ 1 (เช่น 31707162 → 31/07/62, 151162 → 15/11/62) */
+export function repairThaiDateToken(raw: string): string {
+  let v = raw.replace(/\s*\/\s*/g, '/').replace(/[Oo]/g, '0').replace(/[lI|]/g, '1').trim();
+  if (/^\d{1,2}\/\d{1,2}\/\d{2,4}$/.test(v)) return v;
+  const digits = v.replace(/[^\d]/g, '');
+  const validDMY = (d: number, m: number, y: number) => d >= 1 && d <= 31 && m >= 1 && m <= 12 && (y >= 40 || y <= 35);
+
+  // 8 หลัก: dd[7|1]mm[7|1]yy (เช่น 31707162, 05708762, 12711762)
+  if (digits.length === 8) {
+    const m8 = digits.match(/^(\d{2})[71](\d{2})[71](\d{2})$/);
+    if (m8 && validDMY(Number(m8[1]), Number(m8[2]), Number(m8[3]))) {
+      return `${m8[1]}/${m8[2]}/${m8[3]}`;
+    }
+    // หรือ dd/mm/yyyy ที่ไม่มี / (8 หลัก เช่น 04072562)
+    const d = Number(digits.slice(0, 2)), m = Number(digits.slice(2, 4)), y = Number(digits.slice(4, 8));
+    if (d >= 1 && d <= 31 && m >= 1 && m <= 12 && y >= 1990 && y <= 2600) {
+      return `${digits.slice(0, 2)}/${digits.slice(2, 4)}/${digits.slice(4, 8)}`;
+    }
+  }
+  // 7 หลัก: เครื่องหมาย / หายไป 1 ตัวและอีก 1 ตัวถูกอ่านเป็น 7 หรือ 1 (เช่น 3107762, 1511762, 1471162)
+  if (digits.length === 7) {
+    const m7a = digits.match(/^(\d{2})(\d{2})[71](\d{2})$/);
+    if (m7a && validDMY(Number(m7a[1]), Number(m7a[2]), Number(m7a[3]))) {
+      return `${m7a[1]}/${m7a[2]}/${m7a[3]}`;
+    }
+    const m7b = digits.match(/^(\d{2})[71](\d{2})(\d{2})$/);
+    if (m7b && validDMY(Number(m7b[1]), Number(m7b[2]), Number(m7b[3]))) {
+      return `${m7b[1]}/${m7b[2]}/${m7b[3]}`;
+    }
+  }
+  // 6 หลัก: ddmmyy (เครื่องหมาย / หายทั้งคู่ เช่น 151162, 221062)
+  if (digits.length === 6) {
+    const d = Number(digits.slice(0, 2)), m = Number(digits.slice(2, 4)), y = Number(digits.slice(4, 6));
+    if (validDMY(d, m, y)) {
+      return `${digits.slice(0, 2)}/${digits.slice(2, 4)}/${digits.slice(4, 6)}`;
+    }
+  }
+  return v;
 }
 
 /** ซ่อมแซมข้อผิดพลาด OCR เล็กน้อยเฉพาะคอลัมน์ตัวเลขเงิน / วันที่ / ลำดับ */
@@ -537,11 +593,11 @@ function polishExtractedColumns(tableHeaders: string[][], dataRows: string[][]):
 
   for (let c = 0; c < numCols; c++) {
     const hdr = headers[c];
-    const isDateHint = /ว\.ด\.ป|วันที่|date/i.test(hdr);
-    const isMoneyHint = /มูลค่า|จำนวนเงิน|ภาษี|ยอด|ราคา|บาท|เดบิต|เครดิต|amount|vat|tax|total|balance/i.test(hdr);
-    const isIndexHint = c === 0 && /ลำดับ|ที่|no\.?/i.test(hdr);
+    const isDescCol = /ชื่อ|ผู้ซื้อ|ผู้ขาย|รายการ|description|name/i.test(hdr);
+    const isDateHint = /ว\s*\.?\s*ด\s*\.?\s*ป|วัน\s*ที่|date/i.test(hdr);
+    const isMoneyHint = !isDescCol && /มูลค่า|จำนวนเงิน|ภาษี|ยอด|ราคา|บาท|เดบิต|เครดิต|amount|vat|tax|total|balance/i.test(hdr);
+    const isIndexHint = c === 0 && /ลำดับ|ลาดบ|ที่|no\.?/i.test(hdr);
 
-    // นับเซลล์ที่มีลักษณะตัวเลข/วันที่
     let digitLike = 0;
     let dateLike = 0;
     let nonEmpty = 0;
@@ -549,14 +605,14 @@ function polishExtractedColumns(tableHeaders: string[][], dataRows: string[][]):
       const v = (r[c] || '').trim();
       if (!v) continue;
       nonEmpty++;
-      if (/\d{1,2}\s*[\/\-]\s*\d{1,2}\s*[\/\-]\s*\d{2,4}/.test(v)) dateLike++;
+      if (/\d{1,2}\s*[\/\-]\s*\d{1,2}\s*[\/\-]\s*\d{2,4}/.test(v) || /^\d{6,8}$/.test(v)) dateLike++;
       if (/^[\d,.\-\sOoIl|]+$/.test(v) && /\d/.test(v)) digitLike++;
     }
 
-    if (isDateHint || (nonEmpty > 0 && dateLike / nonEmpty >= 0.6)) {
+    if (isDateHint || (!isDescCol && c === 1 && nonEmpty >= 3 && dateLike / nonEmpty >= 0.55)) {
       for (const r of dataRows) {
         if (!r[c]) continue;
-        r[c] = r[c].replace(/\s*\/\s*/g, '/').replace(/[Oo]/g, '0').replace(/[lI|]/g, '1').trim();
+        r[c] = repairThaiDateToken(r[c]);
       }
     } else if (isIndexHint) {
       for (const r of dataRows) {
@@ -564,18 +620,16 @@ function polishExtractedColumns(tableHeaders: string[][], dataRows: string[][]):
         const fixed = r[c].replace(/[Oo]/g, '0').replace(/[lI|]/g, '1').replace(/[^\d]/g, '');
         if (fixed) r[c] = fixed;
       }
-    } else if (isMoneyHint || (nonEmpty >= 3 && digitLike / nonEmpty >= 0.65 && !/เลขที่|รหัส|code|id/i.test(hdr))) {
+    } else if (isMoneyHint || (!isDescCol && nonEmpty >= 3 && digitLike / nonEmpty >= 0.65 && !/เลขที่|เล่มที่|รหัส|code|id/i.test(hdr))) {
       for (const r of dataRows) {
         if (!r[c]) continue;
         let v = r[c].trim();
         if (!/\d/.test(v)) continue;
         v = v.replace(/[Oo]/g, '0').replace(/[lI|]/g, '1').replace(/\s+/g, '');
-        // แก้จุดหลักพันที่ OCR อ่านเป็นจุดแทนคอมม่า เช่น 216.642.86 → 216,642.86
         const parts = v.split('.');
         if (parts.length > 2) {
           v = parts.slice(0, -1).join(',') + '.' + parts[parts.length - 1];
         }
-        // ลบอักขระขยะรอบตัวเลข
         v = v.replace(/^[^-\d]+/, '').replace(/[^\d]+$/, '');
         if (v) r[c] = v;
       }
@@ -810,21 +864,102 @@ async function ocrBorderedTable(
     ctx.putImageData(img, x, y);
   };
 
-  // 1) อ่านหัวเอกสารเหนือเส้นขอบบนของตาราง (ตัดขอบซ้าย/ขวา 2.5% กันเงารูเจาะกระดาษ)
+  /**
+   * แบ่งบริเวณภาพออกเป็นแถบบรรทัดแนวนอนตามพิกเซลหมึกจริง (รวมวรรณยุกต์บน/สระล่างเข้ากับพยัญชนะฐานในแถบเดียวกัน
+   * และกรองจุดฝุ่นเล็กๆ เช่น "ad" ทิ้ง) เพื่อส่งแต่ละบรรทัดเข้า PSM 7 โดยไม่ให้ Tesseract แตกวรรณยุกต์ไทยเป็นบรรทัดขยะ!
+   */
+  const splitHorizontalTextBands = (x0: number, y0: number, x1: number, y1: number): Array<{ y0: number; y1: number }> => {
+    const sx0 = Math.max(0, Math.floor(x0));
+    const sy0 = Math.max(0, Math.floor(y0));
+    const sx1 = Math.min(cleanPageCanvas.width, Math.ceil(x1));
+    const sy1 = Math.min(cleanPageCanvas.height, Math.ceil(y1));
+    const sw = sx1 - sx0;
+    const sh = sy1 - sy0;
+    if (sw < 10 || sh < 10) return [];
+    const ctx = cleanPageCanvas.getContext('2d', { willReadFrequently: true })!;
+    const d = ctx.getImageData(sx0, sy0, sw, sh).data;
+
+    const rowDark = new Int32Array(sh);
+    for (let py = 0; py < sh; py++) {
+      const off = py * sw;
+      let dark = 0;
+      for (let px = 0; px < sw; px++) {
+        if (d[(off + px) * 4] < 185) dark++;
+      }
+      rowDark[py] = dark;
+    }
+
+    const rawBands: Array<{ y0: number; y1: number; darkSum: number }> = [];
+    let inB = false, bStart = 0, bSum = 0;
+    for (let py = 0; py < sh; py++) {
+      if (rowDark[py] >= 3) {
+        if (!inB) { inB = true; bStart = py; bSum = 0; }
+        bSum += rowDark[py];
+      } else if (inB) {
+        inB = false;
+        rawBands.push({ y0: bStart, y1: py - 1, darkSum: bSum });
+      }
+    }
+    if (inB) rawBands.push({ y0: bStart, y1: sh - 1, darkSum: bSum });
+    if (rawBands.length === 0) return [];
+
+    // รวมแถบสระบน/วรรณยุกต์ที่อยู่ชิดกับตัวอักษรหลัก (ช่องว่าง <= 10px) เข้าเป็นบรรทัดเดียวกัน
+    const mergeGap = Math.max(8, Math.round(cleanPageCanvas.height * 0.005));
+    const merged: Array<{ y0: number; y1: number; darkSum: number }> = [rawBands[0]];
+    for (let i = 1; i < rawBands.length; i++) {
+      const prev = merged[merged.length - 1];
+      const cur = rawBands[i];
+      if (cur.y0 - prev.y1 <= mergeGap) {
+        prev.y1 = cur.y1;
+        prev.darkSum += cur.darkSum;
+      } else {
+        merged.push({ ...cur });
+      }
+    }
+
+    // กรองจุดฝุ่นขนาดเล็กออก (เช่น จุดดำบนหัวกระดาษที่เคยถูกอ่านเป็น "ad")
+    const minBandH = Math.max(11, Math.round(cleanPageCanvas.height * 0.005));
+    return merged
+      .filter(b => b.y1 - b.y0 + 1 >= minBandH && b.darkSum >= 40)
+      .map(b => ({ y0: sy0 + Math.max(0, b.y0 - 3), y1: sy0 + Math.min(sh - 1, b.y1 + 3) }));
+  };
+
+  // 1) อ่านหัวเอกสารเหนือเส้นขอบบนของตารางทีละบรรทัดด้วย PSM 7 (กันแตกวรรณยุกต์ไทยเป็นบรรทัดขยะ "Ay a uo..." และกรองจุดฝุ่น "ad")
   const docHeaders: string[] = [];
   if (grid.hLinesPx[0] > 30) {
-    const edgeTrim = Math.round(cw * 0.025);
-    const hdrCrop = cropCleanCanvas(cleanPageCanvas, edgeTrim, 4, cw - edgeTrim, grid.hLinesPx[0] - 4, 24, 1);
-    if (hdrCrop.hasInk) {
-      const hdrTokens = await runOcrWith(thaEngWorker, hdrCrop.canvas, '6', '');
-      for (const ln of groupTokensIntoTextLines(hdrTokens)) {
-        const cleaned = normalizeCellText(ln);
-        if (cleaned) docHeaders.push(cleaned);
-      }
+    const edgeTrim = Math.round(cw * 0.03);
+    const hdrBands = splitHorizontalTextBands(edgeTrim, 8, cw - edgeTrim, grid.hLinesPx[0] - 5);
+    for (const band of hdrBands) {
+      const bandCrop = cropCleanCanvas(cleanPageCanvas, edgeTrim, band.y0, cw - edgeTrim, band.y1, 22, 1);
+      if (!bandCrop.hasInk) continue;
+      const tks = await runOcrWith(thaEngWorker, bandCrop.canvas, '7', '');
+      const cleaned = normalizeCellText(joinTokensClean(tks));
+      // ข้ามบรรทัดขยะสั้นมากที่ไม่มีภาษาไทยและไม่มีตัวเลข >= 3 หลัก
+      if (!cleaned || (cleaned.length <= 3 && !/[\u0E00-\u0E7F]/.test(cleaned))) continue;
+      docHeaders.push(cleaned);
     }
   }
 
-  // 2) อ่านหัวตาราง (1 ชั้น หรือ 2 ชั้นแบบผสานเซลล์ เช่น ใบกำกับภาษี → ว.ด.ป / เล่มที่/เลขที่) ด้วย tha+eng เสมอ
+  // 2) อ่านหัวตาราง (1 ชั้น หรือ 2 ชั้นแบบผสานเซลล์) ด้วย PSM 7 แยกทีละบรรทัดของหัวคอลัมน์ (ไม่ให้วรรณยุกต์แตกเป็น "0๑ Ww")
+  const ocrHeaderBoxLines = async (x0: number, y0: number, x1: number, y1: number): Promise<string> => {
+    const bands = splitHorizontalTextBands(x0, y0, x1, y1);
+    if (bands.length === 0) {
+      const crop = cropCleanCanvas(cleanPageCanvas, x0, y0, x1, y1, 18, 1.15);
+      if (!crop.hasInk) return '';
+      const tks = await runOcrWith(thaEngWorker, crop.canvas, '7', '');
+      return normalizeCellText(joinTokensClean(tks));
+    }
+    const outLines: string[] = [];
+    for (const b of bands) {
+      const crop = cropCleanCanvas(cleanPageCanvas, x0, b.y0, x1, b.y1, 18, 1.2);
+      if (!crop.hasInk) continue;
+      const tks = await runOcrWith(thaEngWorker, crop.canvas, '7', '');
+      const txt = normalizeCellText(joinTokensClean(tks));
+      if (txt) outLines.push(txt);
+    }
+    return outLines.join('\n');
+  };
+
   const hasTwoRowHeader = grid.subHeaderDividers.length > 0 && grid.subHeaderYPx !== null;
   const tableHeaders: string[][] = hasTwoRowHeader
     ? [new Array<string>(numCols).fill(''), new Array<string>(numCols).fill('')]
@@ -837,33 +972,19 @@ async function ocrBorderedTable(
       const cLeft = divIdx - 1;
       const cRight = divIdx;
       if (cLeft >= 0 && cRight < numCols) {
-        const topCrop = cropCleanCanvas(
-          cleanPageCanvas,
+        tableHeaders[0][cLeft] = await ocrHeaderBoxLines(
           grid.vLinesPx[cLeft] + insetX,
           grid.hLinesPx[0] + insetY,
           grid.vLinesPx[cRight + 1] - insetX,
-          grid.subHeaderYPx - insetY,
-          18,
-          1.2
+          grid.subHeaderYPx - insetY
         );
-        if (topCrop.hasInk) {
-          const tks = await runOcrWith(thaEngWorker, topCrop.canvas, '7', '');
-          tableHeaders[0][cLeft] = normalizeCellText(joinTokensClean(tks));
-        }
         for (const subC of [cLeft, cRight]) {
-          const subCrop = cropCleanCanvas(
-            cleanPageCanvas,
+          tableHeaders[1][subC] = await ocrHeaderBoxLines(
             grid.vLinesPx[subC] + insetX,
             grid.subHeaderYPx + insetY,
             grid.vLinesPx[subC + 1] - insetX,
-            grid.hLinesPx[1] - insetY,
-            18,
-            1.2
+            grid.hLinesPx[1] - insetY
           );
-          if (subCrop.hasInk) {
-            const tks = await runOcrWith(thaEngWorker, subCrop.canvas, '7', '');
-            tableHeaders[1][subC] = normalizeCellText(joinTokensClean(tks));
-          }
         }
         headerMerges.push({ r0: 0, c0: cLeft, r1: 0, c1: cRight });
         mergedTopCols.add(cLeft);
@@ -872,66 +993,51 @@ async function ocrBorderedTable(
     }
     for (let c = 0; c < numCols; c++) {
       if (mergedTopCols.has(c)) continue;
-      const colHdrCrop = cropCleanCanvas(
-        cleanPageCanvas,
+      tableHeaders[0][c] = await ocrHeaderBoxLines(
         grid.vLinesPx[c] + insetX,
         grid.hLinesPx[0] + insetY,
         grid.vLinesPx[c + 1] - insetX,
-        grid.hLinesPx[1] - insetY,
-        18,
-        1.15
+        grid.hLinesPx[1] - insetY
       );
-      if (colHdrCrop.hasInk) {
-        const tks = await runOcrWith(thaEngWorker, colHdrCrop.canvas, '6', '');
-        const lines = groupTokensIntoTextLines(tks).map(normalizeCellText).filter(Boolean);
-        tableHeaders[0][c] = lines.join('\n');
-      }
       headerMerges.push({ r0: 0, c0: c, r1: 1, c1: c });
     }
   } else {
-    // หัวตาราง 1 ชั้น: อ่านแถวที่ 0 ก่อนเพื่อให้รู้ประเภทของแต่ละคอลัมน์
     for (let c = 0; c < numCols; c++) {
-      const colHdrCrop = cropCleanCanvas(
-        cleanPageCanvas,
+      tableHeaders[0][c] = await ocrHeaderBoxLines(
         grid.vLinesPx[c] + insetX,
         grid.hLinesPx[0] + insetY,
         grid.vLinesPx[c + 1] - insetX,
-        grid.hLinesPx[1] - insetY,
-        18,
-        1.15
+        grid.hLinesPx[1] - insetY
       );
-      if (colHdrCrop.hasInk) {
-        const tks = await runOcrWith(thaEngWorker, colHdrCrop.canvas, '6', '');
-        const lines = groupTokensIntoTextLines(tks).map(normalizeCellText).filter(Boolean);
-        tableHeaders[0][c] = lines.join('\n');
-      }
     }
   }
 
-  // วิเคราะห์ประเภทแต่ละคอลัมน์จากชื่อหัวตารางเพื่อเลือก OCR worker + whitelist ที่แม่นยำที่สุด
+  // วิเคราะห์ประเภทแต่ละคอลัมน์จากชื่อหัวตารางเพื่อเลือก OCR worker + โหมดที่แม่นยำที่สุด
   const colHeadersJoined = Array.from({ length: numCols }, (_, c) =>
     tableHeaders.map(hr => hr[c] || '').join(' ').trim()
   );
 
-  const pickColumnOcrSpec = (c: number): { worker: any; whitelist: string } => {
-    if (!engWorker) return { worker: thaEngWorker, whitelist: '' };
+  const pickColumnOcrSpec = (c: number): { worker: any; whitelist: string; usePerCellSingleLine: boolean } => {
     const hdr = colHeadersJoined[c];
-    if (c === 0 && /ลำดับ|ที่|no\.?/i.test(hdr)) {
-      return { worker: engWorker, whitelist: '0123456789' };
+    const isDescCol = /ชื่อ|ผู้ซื้อ|ผู้ขาย|รายการ|description|name/i.test(hdr);
+    if (!engWorker) return { worker: thaEngWorker, whitelist: '', usePerCellSingleLine: true };
+    if (c === 0 && /ลำดับ|ลาดบ|ที่|no\.?/i.test(hdr)) {
+      return { worker: engWorker, whitelist: '0123456789', usePerCellSingleLine: false };
     }
-    if (/ว\.ด\.ป|date/i.test(hdr)) {
-      return { worker: engWorker, whitelist: '0123456789/-.' };
+    if (/ว\s*\.?\s*ด\s*\.?\s*ป|วัน\s*ที่|date/i.test(hdr)) {
+      return { worker: engWorker, whitelist: '0123456789/-.', usePerCellSingleLine: false };
     }
-    if (/มูลค่า|จำนวนเงิน|ภาษี|ยอด|ราคา|บาท|เดบิต|เครดิต|amount|vat|tax|total|balance/i.test(hdr)) {
-      return { worker: engWorker, whitelist: '0123456789,.-' };
+    if (!isDescCol && /มูลค่า|จำนวนเงิน|ภาษี|ยอด|ราคา|บาท|เดบิต|เครดิต|amount|vat|tax|total|balance/i.test(hdr)) {
+      return { worker: engWorker, whitelist: '0123456789,.-', usePerCellSingleLine: false };
     }
-    if (/เล่มที่|เลขที่|invoice|doc\s*no|ref/i.test(hdr)) {
-      return { worker: engWorker, whitelist: 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-/.()' };
+    if (/เล่มที่|เลขที่|เลมท|เลขท|invoice|doc\s*no|ref/i.test(hdr)) {
+      return { worker: engWorker, whitelist: 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-/.()', usePerCellSingleLine: false };
     }
-    return { worker: thaEngWorker, whitelist: '' };
+    // คอลัมน์ข้อความภาษาไทย (เช่น ชื่อผู้ซื้อสินค้า/ผู้รับบริการ) ใช้ PSM 7 ทีละเซลล์เพื่อไม่ให้วรรณยุกต์บนแตกเป็นบรรทัดขยะ!
+    return { worker: thaEngWorker, whitelist: '', usePerCellSingleLine: true };
   };
 
-  // 3) อ่านข้อมูลตารางทุกแถว (เริ่มจากแถวที่ 1 เป็นต้นไป เพราะแถว 0 คือหัวตาราง) แบบแยกทีละคอลัมน์ (Column-Strip OCR)
+  // 3) อ่านข้อมูลตารางทุกแถว
   const startGridRow = 1;
   const gridBodyCount = Math.max(0, numRows - startGridRow);
   const cellTexts: string[][] = Array.from({ length: gridBodyCount }, () => new Array<string>(numCols).fill(''));
@@ -944,7 +1050,23 @@ async function ocrBorderedTable(
     const colX0 = Math.floor(grid.vLinesPx[c] + insetX);
     const colX1 = Math.ceil(grid.vLinesPx[c + 1] - insetX);
     const colW = Math.max(8, colX1 - colX0);
-    const { worker: colWorker, whitelist } = pickColumnOcrSpec(c);
+    const { worker: colWorker, whitelist, usePerCellSingleLine } = pickColumnOcrSpec(c);
+
+    if (usePerCellSingleLine) {
+      // โหมด PSM 7 ทีละเซลล์สำหรับคอลัมน์ภาษาไทย: รักษาวรรณยุกต์บน/สระล่างติดกับคำไทย ไม่มีบรรทัดขยะ "fl fl ๙ aad" หรือ "54 o ๓"!
+      for (let r = startGridRow; r < numRows; r++) {
+        const si = r - startGridRow;
+        const sy0 = Math.floor(grid.hLinesPx[r] + insetY);
+        const sy1 = Math.ceil(grid.hLinesPx[r + 1] - insetY);
+        const cellCrop = cropCleanCanvas(cleanPageCanvas, colX0, sy0, colX1, sy1, 20, 1);
+        if (!cellCrop.hasInk) continue;
+        const cCtx = cellCrop.canvas.getContext('2d', { willReadFrequently: true })!;
+        scrubBorderArtifacts(cCtx, 20, 20, cellCrop.canvas.width - 40, cellCrop.canvas.height - 40);
+        const tks = await runOcrWith(colWorker, cellCrop.canvas, '7', whitelist);
+        cellTexts[si][c] = normalizeCellText(joinTokensClean(tks));
+      }
+      continue;
+    }
 
     const slots: Array<{ gridRow: number; sy0: number; sy1: number; dstY0: number; dstY1: number; hasInk: boolean }> = [];
     let totalH = padY;
