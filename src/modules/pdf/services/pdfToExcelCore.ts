@@ -3,11 +3,11 @@
  *
  * รองรับทั้ง:
  * 1) PDF ดิจิทัลที่มี Text Layer (สกัดพิกัด X/Y จาก pdf.js แยกหัวเอกสารและคอลัมน์อัตโนมัติ)
- * 2) PDF สแกน/ภาพถ่าย (ตรวจจับเส้นกริดตารางบนภาพ + อ่านอักษร OCR ไทย+อังกฤษ อัตโนมัติ)
+ * 2) PDF สแกน/ภาพถ่าย (ปรับตรงหน้าสแกนอัตโนมัติ Auto-Deskew + ตรวจเส้นกริดตาราง + ตัดเส้นตารางออกแล้วอ่าน OCR แยกคอลัมน์/เซลล์)
  *
  * ผลลัพธ์เป็นไฟล์ .xlsx มาตรฐานพร้อมใช้งานทันที:
- * - ฟอนต์ TH Sarabun New, ผสานเซลล์หัวเอกสาร/หัวตาราง, เส้นกรอบครบ, ตรึงแถวหัวตาราง (Freeze Panes)
- * - แยกตัวเลขเงินเป็นค่า Number จริงพร้อมฟอร์แมต #,##0.00 (ไม่ตัดเลข 0 นำหน้าของรหัสเอกสาร/เลขผู้เสียภาษี)
+ * - ฟอนต์ TH Sarabun New, ผสานเซลล์หัวเอกสาร/หัวตาราง 2 ชั้น, เส้นกรอบครบ, ตรึงแถวหัวตาราง (Freeze Panes)
+ * - แปลงตัวเลขเงินเป็นค่า Number จริงพร้อมฟอร์แมต #,##0.00 (ไม่ตัดเลข 0 นำหน้าของรหัสเอกสาร/เลขผู้เสียภาษี)
  * - ใส่สูตรคำนวณ =SUM(...) อัตโนมัติในแถวรวม พร้อมสรุปยอดรวมให้ตรวจสอบได้ทันที
  */
 import JSZip from 'jszip';
@@ -60,11 +60,21 @@ interface TextToken {
   size: number;
 }
 
-interface DetectedGrid {
-  hLines: number[]; // พิกัด Y ในหน่วย PDF pt (เรียงจากบนลงล่าง)
-  vLines: number[]; // พิกัด X ในหน่วย PDF pt (เรียงจากซ้ายไปขวา)
-  /** สำหรับหัวตาราง 2 ชั้น: คอลัมน์ที่เส้นแนวตั้งเริ่มที่แถว 1 แทนแถว 0 (แสดงว่าแถว 0 ผสานคอลัมน์ติดกัน) */
+export interface DetectedGrid {
+  /** พิกัดเส้นแนวนอนในหน่วย px ของ canvas ที่ปรับตรงแล้ว (เรียงจากบนลงล่าง) */
+  hLinesPx: number[];
+  /** พิกัดเส้นแนวตั้งในหน่วย px ของ canvas ที่ปรับตรงแล้ว (เรียงจากซ้ายไปขวา) */
+  vLinesPx: number[];
+  /** พิกัดเส้นแนวนอนในหน่วย PDF pt */
+  hLines: number[];
+  /** พิกัดเส้นแนวตั้งในหน่วย PDF pt */
+  vLines: number[];
+  /** ดัชนีเส้นแนวตั้งที่ขาดในครึ่งบนของแถวหัวตาราง (เช่น เส้นแบ่ง ว.ด.ป | เล่มที่/เลขที่ ใต้ "ใบกำกับภาษี") */
   subHeaderDividers: number[];
+  /** พิกัด Y (px) ของเส้นแบ่งแนวนอนย่อยภายในแถวหัวตาราง 2 ชั้น (ถ้ามี) */
+  subHeaderYPx: number | null;
+  /** พิกัด Y (pt) ของเส้นแบ่งแนวนอนย่อยภายในแถวหัวตาราง 2 ชั้น (ถ้ามี) */
+  subHeaderY: number | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -99,13 +109,10 @@ export function colIndexToLetter(idx: number): string {
 export function parseExcelNumber(raw: string): { isNumber: boolean; value: number; isDecimal: boolean } {
   const s = String(raw ?? '').trim();
   if (!s) return { isNumber: false, value: 0, isDecimal: false };
-  // ข้ามรหัสที่มีขีดกลาง ทับ หรือตัวอักษร
   if (/[\/\\A-Za-zก-๛:]/.test(s)) return { isNumber: false, value: 0, isDecimal: false };
-  // รูปแบบตัวเลขเงิน/ทศนิยม เช่น 1,234.56 หรือ -450.00 หรือ 0.00
   const moneyMatch = /^-?\d{1,3}(,\d{3})*(\.\d{1,4})?$/.test(s) || /^-?\d+\.\d{1,4}$/.test(s);
   if (moneyMatch) {
     const cleaned = s.replace(/,/g, '');
-    // ถ้าเป็นจำนวนเต็มไม่มีทศนิยมและขึ้นต้นด้วย 0 (เช่น "050645") ให้เก็บเป็น Text
     if (!cleaned.includes('.') && /^0\d+$/.test(cleaned)) {
       return { isNumber: false, value: 0, isDecimal: false };
     }
@@ -114,7 +121,6 @@ export function parseExcelNumber(raw: string): { isNumber: boolean; value: numbe
       return { isNumber: true, value: val, isDecimal: cleaned.includes('.') };
     }
   }
-  // จำนวนเต็มล้วน เช่น ลำดับ 1, 2, 58 (ไม่เกิน 6 หลักและไม่ขึ้นต้นด้วย 0)
   if (/^[1-9]\d{0,5}$/.test(s)) {
     return { isNumber: true, value: Number(s), isDecimal: false };
   }
@@ -154,14 +160,127 @@ const isMoneySumColumn = (rows: string[][], colIdx: number, headerText: string):
     }
   }
   if (nonEmpty === 0) return false;
-  // คอลัมน์ตัวเลขเงิน: อย่างน้อย 65% เป็นตัวเลข และมีทศนิยมหรือชื่อหัวคอลัมน์เกี่ยวกับเงิน/จำนวน/ภาษี
   const headerHint = /มูลค่า|จำนวนเงิน|ภาษี|ยอด|ราคา|บาท|เดบิต|เครดิต|รวม|amount|price|vat|tax|total|debit|credit|balance/i.test(headerText);
-  return numCount / nonEmpty >= 0.65 && (decCount > 0 || headerHint);
+  return numCount / nonEmpty >= 0.6 && (decCount > 0 || headerHint);
 };
 
 // ---------------------------------------------------------------------------
-// 2. Visual Table Ruling-Line Detector (รองรับกระดาษขาวและกระดาษสี เช่น สีเหลือง)
+// 2. Auto-Deskew + Adaptive Paper Whitening + Visual Table Grid Detector
 // ---------------------------------------------------------------------------
+
+function computePaperAndDarkThreshold(data: Uint8ClampedArray): { paperLum: number; darkThresh: number } {
+  const lums: number[] = [];
+  for (let i = 0; i < data.length; i += 4 * 37) {
+    lums.push(0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2]);
+  }
+  lums.sort((a, b) => a - b);
+  const paperLum = Math.max(170, lums[Math.floor(lums.length * 0.85)] || 242);
+  const darkThresh = Math.max(95, Math.min(190, paperLum - 48));
+  return { paperLum, darkThresh };
+}
+
+/**
+ * คำนวณมุมเอียงของภาพสแกน (-3.2° ถึง +3.2°) ด้วย Horizontal Projection Variance
+ * เพื่อให้เส้นตารางแนวนอน/แนวตั้งตั้งฉาก 0° ก่อนตรวจจับกริดและรัน OCR
+ */
+export function estimateSkewAngle(data: Uint8ClampedArray, cw: number, ch: number): number {
+  if (cw < 120 || ch < 120) return 0;
+  const { darkThresh } = computePaperAndDarkThreshold(data);
+
+  // สุ่มจุดหมึกบนภาพย่อ ~360px กว้าง (เร็วมาก < 15ms)
+  const stride = Math.max(2, Math.round(cw / 360));
+  const xs: number[] = [];
+  const ys: number[] = [];
+  const cx = cw / 2;
+  const cy = ch / 2;
+  const xMin = Math.round(cw * 0.04);
+  const xMax = Math.round(cw * 0.96);
+  const yMin = Math.round(ch * 0.05);
+  const yMax = Math.round(ch * 0.95);
+
+  for (let py = yMin; py < yMax; py += stride) {
+    const off = py * cw;
+    for (let px = xMin; px < xMax; px += stride) {
+      const idx = (off + px) * 4;
+      if (0.299 * data[idx] + 0.587 * data[idx + 1] + 0.114 * data[idx + 2] < darkThresh) {
+        xs.push((px - cx) / stride);
+        ys.push((py - cy) / stride);
+      }
+    }
+  }
+  if (xs.length < 80) return 0;
+
+  const hBins = Math.ceil(ch / stride) + 60;
+  const halfBins = Math.floor(hBins / 2);
+  const counts = new Int32Array(hBins);
+
+  const scoreAngle = (deg: number): number => {
+    counts.fill(0);
+    const rad = (deg * Math.PI) / 180;
+    const sinA = Math.sin(rad);
+    const cosA = Math.cos(rad);
+    for (let i = 0; i < xs.length; i++) {
+      const ry = Math.round(xs[i] * sinA + ys[i] * cosA) + halfBins;
+      if (ry >= 0 && ry < hBins) counts[ry]++;
+    }
+    let sumSq = 0;
+    for (let i = 0; i < hBins; i++) {
+      const c = counts[i];
+      if (c > 0) sumSq += c * c;
+    }
+    return sumSq;
+  };
+
+  let bestDeg = 0;
+  let bestScore = scoreAngle(0);
+  for (let deg = -3.2; deg <= 3.201; deg += 0.2) {
+    const s = scoreAngle(deg);
+    if (s > bestScore) {
+      bestScore = s;
+      bestDeg = deg;
+    }
+  }
+  // ปรับละเอียดช่วง ±0.25° ทีละ 0.05°
+  const coarse = bestDeg;
+  for (let deg = coarse - 0.25; deg <= coarse + 0.251; deg += 0.05) {
+    const s = scoreAngle(deg);
+    if (s > bestScore) {
+      bestScore = s;
+      bestDeg = deg;
+    }
+  }
+  return Math.abs(bestDeg) >= 0.08 ? bestDeg : 0;
+}
+
+function deskewCanvasIfNeeded(src: HTMLCanvasElement, angleDeg: number): HTMLCanvasElement {
+  if (Math.abs(angleDeg) < 0.08) return src;
+  const out = document.createElement('canvas');
+  out.width = src.width;
+  out.height = src.height;
+  const ctx = out.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return src;
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillRect(0, 0, out.width, out.height);
+  ctx.translate(out.width / 2, out.height / 2);
+  // estimateSkewAngle ใช้ y' = x*sin(a) + y*cos(a) ซึ่งตรงกับการหมุน canvas ด้วย +angleDeg
+  ctx.rotate((angleDeg * Math.PI) / 180);
+  ctx.drawImage(src, -src.width / 2, -src.height / 2);
+  return out;
+}
+
+/** ปรับสีกระดาษ (เช่น กระดาษสีเหลือง/เทาอ่อน) ให้เป็นสีขาวสะอาดโดยคงเส้นหมึกและจุด/ขีดบางๆ ให้คมชัด */
+function whitenPaperInPlace(frame: ImageData): void {
+  const d = frame.data;
+  const { paperLum } = computePaperAndDarkThreshold(d);
+  const whiteCut = Math.max(175, paperLum - 10);
+  for (let i = 0; i < d.length; i += 4) {
+    const lum = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+    const v = lum >= whiteCut ? 255 : Math.max(0, Math.min(255, Math.round(255 * Math.pow(lum / whiteCut, 1.45))));
+    d[i] = v;
+    d[i + 1] = v;
+    d[i + 2] = v;
+  }
+}
 
 function clusterCoords(coords: number[], maxGap: number): number[] {
   if (coords.length === 0) return [];
@@ -175,7 +294,7 @@ function clusterCoords(coords: number[], maxGap: number): number[] {
   return groups.map(g => g.reduce((s, v) => s + v, 0) / g.length);
 }
 
-function detectTableGrid(
+export function detectTableGrid(
   data: Uint8ClampedArray,
   cw: number,
   ch: number,
@@ -184,21 +303,13 @@ function detectTableGrid(
 ): DetectedGrid | null {
   if (cw < 100 || ch < 100) return null;
 
-  // คำนวณระดับความสว่างพื้นกระดาษ (เปอร์เซ็นไทล์ที่ 85) เพื่อให้รองรับทั้งกระดาษขาวและกระดาษสีเหลือง/เทา
-  const lums: number[] = [];
-  for (let i = 0; i < data.length; i += 4 * 37) {
-    lums.push(0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2]);
-  }
-  lums.sort((a, b) => a - b);
-  const paperLum = lums[Math.floor(lums.length * 0.85)] || 245;
-  const darkThresh = Math.max(95, Math.min(185, paperLum - 52));
-
+  const { darkThresh } = computePaperAndDarkThreshold(data);
   const isDark = (px: number, py: number) => {
     const idx = (py * cw + px) * 4;
     return 0.299 * data[idx] + 0.587 * data[idx + 1] + 0.114 * data[idx + 2] < darkThresh;
   };
 
-  // 1) หาเส้นแนวนอนยาว (>= 42% ของความกว้างหน้า) โดยตรวจหาแถบหมึกต่อเนื่อง
+  // 1) หาเส้นแนวนอนยาว (>= 42% ของความกว้างหน้า) พร้อมเผื่อความเอียงตกค้าง ±2px
   const minRunH = Math.round(cw * 0.42);
   const marginX = Math.round(cw * 0.02);
   const hLineCandidates: Array<{ y: number; x0: number; x1: number }> = [];
@@ -211,8 +322,11 @@ function detectTableGrid(
     let bestEnd = marginX;
     let gap = 0;
     for (let px = marginX; px < cw - marginX; px++) {
-      // ตรวจ +/-1px แนวตั้งเผื่อภาพสแกนเอียงเล็กน้อย
-      const dark = isDark(px, py) || (py > 0 && isDark(px, py - 1)) || (py + 1 < ch && isDark(px, py + 1));
+      let dark = isDark(px, py);
+      if (!dark && py > 0) dark = isDark(px, py - 1);
+      if (!dark && py + 1 < ch) dark = isDark(px, py + 1);
+      if (!dark && py > 1) dark = isDark(px, py - 2);
+      if (!dark && py + 2 < ch) dark = isDark(px, py + 2);
       if (dark) {
         if (run === 0) runStart = px;
         run += 1 + gap;
@@ -224,7 +338,7 @@ function detectTableGrid(
         }
       } else {
         gap++;
-        if (gap > 4) {
+        if (gap > 6) {
           run = 0;
           gap = 0;
         }
@@ -237,17 +351,14 @@ function detectTableGrid(
 
   if (hLineCandidates.length < 3) return null;
 
-  // รวมพิกเซลเส้นแนวนอนที่ติดกัน (ความหนาเส้น 1-6px)
-  const hLinesPx = clusterCoords(hLineCandidates.map(h => h.y), Math.max(5, Math.round(ch * 0.006)));
+  const hLinesPx = clusterCoords(hLineCandidates.map(h => h.y), Math.max(6, Math.round(ch * 0.007)));
   if (hLinesPx.length < 3) return null;
 
-  // กรองเส้นแนวนอนหลักของตาราง (ต้องมีความกว้างและระยะห่างสม่ำเสมอ)
   const tableTopPx = Math.round(hLinesPx[0]);
   const tableBotPx = Math.round(hLinesPx[hLinesPx.length - 1]);
   const tableHeightPx = tableBotPx - tableTopPx;
   if (tableHeightPx < ch * 0.08) return null;
 
-  // ขอบซ้าย/ขวาเฉลี่ยของตารางจากเส้นแนวนอน
   const x0s = hLineCandidates.map(h => h.x0).sort((a, b) => a - b);
   const x1s = hLineCandidates.map(h => h.x1).sort((a, b) => a - b);
   const tableLeftPx = x0s[Math.floor(x0s.length * 0.25)];
@@ -255,67 +366,87 @@ function detectTableGrid(
   if (tableRightPx - tableLeftPx < cw * 0.35) return null;
 
   // 2) หาเส้นแนวตั้งภายในช่วง [tableTopPx .. tableBotPx]
-  const vFullCandidates: number[] = [];
-  const vSubCandidates: number[] = [];
-  const row1TopPx = hLinesPx.length >= 2 ? Math.round(hLinesPx[1]) : tableTopPx;
-
-  for (let px = Math.max(0, tableLeftPx - 6); px <= Math.min(cw - 1, tableRightPx + 6); px++) {
+  const vCandidates: number[] = [];
+  for (let px = Math.max(0, tableLeftPx - 8); px <= Math.min(cw - 1, tableRightPx + 8); px++) {
     let darkFull = 0;
     let totalFull = 0;
-    let darkTopBand = 0;
-    let totalTopBand = 0;
-    let darkBelowRow0 = 0;
-    let totalBelowRow0 = 0;
-
     for (let py = tableTopPx; py <= tableBotPx; py += 2) {
-      const dark = isDark(px, py) || (px > 0 && isDark(px - 1, py)) || (px + 1 < cw && isDark(px + 1, py));
+      let dark = isDark(px, py);
+      if (!dark && px > 0) dark = isDark(px - 1, py);
+      if (!dark && px + 1 < cw) dark = isDark(px + 1, py);
+      if (!dark && px > 1) dark = isDark(px - 2, py);
+      if (!dark && px + 2 < cw) dark = isDark(px + 2, py);
       totalFull++;
       if (dark) darkFull++;
-      if (py < row1TopPx) {
-        totalTopBand++;
-        if (dark) darkTopBand++;
-      } else {
-        totalBelowRow0++;
-        if (dark) darkBelowRow0++;
-      }
     }
-
-    const fullRatio = totalFull > 0 ? darkFull / totalFull : 0;
-    const belowRatio = totalBelowRow0 > 0 ? darkBelowRow0 / totalBelowRow0 : 0;
-    const topRatio = totalTopBand > 0 ? darkTopBand / totalTopBand : 0;
-
-    if (fullRatio >= 0.48) {
-      vFullCandidates.push(px);
-    } else if (totalBelowRow0 > 20 && belowRatio >= 0.55 && topRatio < 0.25) {
-      // เส้นแนวตั้งที่เริ่มหลังแถวหัวตารางแถวแรก (เช่น เส้นแบ่ง ว.ด.ป | เล่มที่/เลขที่ ใต้หัว "ใบกำกับภาษี")
-      vSubCandidates.push(px);
+    if (totalFull > 0 && darkFull / totalFull >= 0.45) {
+      vCandidates.push(px);
     }
   }
 
-  const allVCands = [...vFullCandidates, ...vSubCandidates];
-  const vLinesPx = clusterCoords(allVCands, Math.max(6, Math.round(cw * 0.008)));
+  const vLinesPx = clusterCoords(vCandidates, Math.max(7, Math.round(cw * 0.009)));
+  if (vLinesPx.length === 0 || vLinesPx[0] - tableLeftPx > cw * 0.025) vLinesPx.unshift(tableLeftPx);
+  if (tableRightPx - vLinesPx[vLinesPx.length - 1] > cw * 0.025) vLinesPx.push(tableRightPx);
+  if (vLinesPx.length < 3) return null;
 
-  // เพิ่มขอบซ้าย/ขวาของตารางหากเส้นขอบนอกจางเกินไป
-  if (vLinesPx.length === 0 || vLinesPx[0] - tableLeftPx > cw * 0.03) vLinesPx.unshift(tableLeftPx);
-  if (tableRightPx - vLinesPx[vLinesPx.length - 1] > cw * 0.03) vLinesPx.push(tableRightPx);
-
-  if (vLinesPx.length < 3) return null; // ต้องมีอย่างน้อย 2 คอลัมน์
-
-  const subClusterPx = clusterCoords(vSubCandidates, Math.max(6, Math.round(cw * 0.008)));
+  // 3) ตรวจหาหัวตาราง 2 ชั้น (เช่น "ใบกำกับภาษี" ผสานคอลัมน์ "ว.ด.ป" + "เล่มที่/เลขที่")
+  // โดยเช็กว่าเส้นแนวตั้ง vLinesPx[i] หายไปในช่วงครึ่งบนของแถวที่ 0 (hLinesPx[0]..hLinesPx[1]) หรือไม่
   const subHeaderDividers: number[] = [];
-  for (const sxPx of subClusterPx) {
-    // หา index ของเส้นแนวตั้งใน vLinesPx ที่ตรงกับ subHeaderDivider
-    let bestIdx = -1;
-    let bestD = Infinity;
+  let subHeaderYPx: number | null = null;
+  const row0Top = Math.round(hLinesPx[0]);
+  const row0Bot = Math.round(hLinesPx[1]);
+  const row0H = row0Bot - row0Top;
+  const medDataRowH = hLinesPx.length >= 3
+    ? hLinesPx.slice(2).map((y, i) => y - hLinesPx[i + 1]).sort((a, b) => a - b)[Math.floor((hLinesPx.length - 2) / 2)] || row0H
+    : row0H;
+
+  if (row0H >= medDataRowH * 1.25 && row0H >= 20) {
+    const topEnd = row0Top + Math.round(row0H * 0.42);
+    const botStart = row0Top + Math.round(row0H * 0.58);
     for (let i = 1; i < vLinesPx.length - 1; i++) {
-      const d = Math.abs(vLinesPx[i] - sxPx);
-      if (d < bestD) {
-        bestD = d;
-        bestIdx = i;
+      const vx = Math.round(vLinesPx[i]);
+      let topDark = 0, topTot = 0, botDark = 0, botTot = 0;
+      for (let py = row0Top + 3; py <= topEnd; py++) {
+        topTot++;
+        if (isDark(vx, py) || (vx > 0 && isDark(vx - 1, py)) || (vx + 1 < cw && isDark(vx + 1, py))) topDark++;
+      }
+      for (let py = botStart; py <= row0Bot - 3; py++) {
+        botTot++;
+        if (isDark(vx, py) || (vx > 0 && isDark(vx - 1, py)) || (vx + 1 < cw && isDark(vx + 1, py))) botDark++;
+      }
+      const topR = topTot > 0 ? topDark / topTot : 0;
+      const botR = botTot > 0 ? botDark / botTot : 0;
+      if (topR < 0.28 && botR >= 0.5) {
+        subHeaderDividers.push(i);
       }
     }
-    if (bestIdx > 0 && bestD <= Math.max(8, cw * 0.01)) {
-      subHeaderDividers.push(bestIdx);
+
+    // หาเส้นแบ่งแนวนอนย่อยภายในแถวที่ 0 เฉพาะช่วงคอลัมน์ที่ผสาน (เช่น ใต้คำว่า "ใบกำกับภาษี")
+    if (subHeaderDividers.length > 0) {
+      const divIdx = subHeaderDividers[0];
+      const spanX0 = Math.round(vLinesPx[divIdx - 1]) + 4;
+      const spanX1 = Math.round(vLinesPx[divIdx + 1]) - 4;
+      const spanW = spanX1 - spanX0;
+      if (spanW > 20) {
+        let bestY = -1;
+        let bestRatio = 0;
+        for (let py = row0Top + Math.round(row0H * 0.28); py <= row0Bot - Math.round(row0H * 0.25); py++) {
+          let dark = 0;
+          for (let px = spanX0; px <= spanX1; px++) {
+            if (isDark(px, py) || isDark(px, py - 1) || isDark(px, py + 1)) dark++;
+          }
+          const r = dark / spanW;
+          if (r > bestRatio) {
+            bestRatio = r;
+            bestY = py;
+          }
+        }
+        if (bestRatio >= 0.65 && bestY > 0) {
+          subHeaderYPx = bestY;
+        } else {
+          subHeaderYPx = Math.round((row0Top + row0Bot) / 2);
+        }
+      }
     }
   }
 
@@ -323,14 +454,18 @@ function detectTableGrid(
   const pxToPtY = pageH / ch;
 
   return {
+    hLinesPx,
+    vLinesPx,
     hLines: hLinesPx.map(y => y * pxToPtY),
     vLines: vLinesPx.map(x => x * pxToPtX),
-    subHeaderDividers: Array.from(new Set(subHeaderDividers)).sort((a, b) => a - b),
+    subHeaderDividers,
+    subHeaderYPx,
+    subHeaderY: subHeaderYPx !== null ? subHeaderYPx * pxToPtY : null,
   };
 }
 
 // ---------------------------------------------------------------------------
-// 3. Token Extraction (Digital pdf.js + Auto OCR Fallback) & Table Reconstruction
+// 3. Token Extraction + Ruling-Line-Free Column-Strip OCR
 // ---------------------------------------------------------------------------
 
 function joinTokensClean(tokens: TextToken[]): string {
@@ -383,13 +518,353 @@ function groupTokensIntoTextLines(tokens: TextToken[]): string[] {
   return rows.map(r => joinTokensClean(r)).filter(Boolean);
 }
 
-/** แปลงข้อความตัวเลขที่ OCR อาจอ่านผิดเล็กน้อย (เช่น "216,642. 86" → "216,642.86") */
 function normalizeCellText(raw: string): string {
   let s = raw.replace(/\s+/g, ' ').trim();
-  // ลบช่องว่างหลงเหลือรอบจุดทศนิยมหรือคอมม่าในตัวเลขเงิน
+  // ลบเส้นขอบที่อาจหลุดติดขอบซ้าย/ขวา
+  s = s.replace(/^[|_[\]]+\s*/, '').replace(/\s*[|_[\]]+$/, '').trim();
   s = s.replace(/(\d)\s*,\s*(\d{3})/g, '$1,$2');
   s = s.replace(/(\d)\s*\.\s*(\d{2})$/g, '$1.$2');
   return s;
+}
+
+/** ซ่อมแซมข้อผิดพลาด OCR เล็กน้อยเฉพาะคอลัมน์ตัวเลขเงิน / วันที่ / ลำดับ */
+function polishExtractedColumns(tableHeaders: string[][], dataRows: string[][]): void {
+  if (dataRows.length === 0) return;
+  const numCols = Math.max(...dataRows.map(r => r.length), ...tableHeaders.map(r => r.length));
+  const headers = Array.from({ length: numCols }, (_, c) =>
+    tableHeaders.map(hr => hr[c] || '').join(' ').trim()
+  );
+
+  for (let c = 0; c < numCols; c++) {
+    const hdr = headers[c];
+    const isDateHint = /ว\.ด\.ป|วันที่|date/i.test(hdr);
+    const isMoneyHint = /มูลค่า|จำนวนเงิน|ภาษี|ยอด|ราคา|บาท|เดบิต|เครดิต|amount|vat|tax|total|balance/i.test(hdr);
+    const isIndexHint = c === 0 && /ลำดับ|ที่|no\.?/i.test(hdr);
+
+    // นับเซลล์ที่มีลักษณะตัวเลข/วันที่
+    let digitLike = 0;
+    let dateLike = 0;
+    let nonEmpty = 0;
+    for (const r of dataRows) {
+      const v = (r[c] || '').trim();
+      if (!v) continue;
+      nonEmpty++;
+      if (/\d{1,2}\s*[\/\-]\s*\d{1,2}\s*[\/\-]\s*\d{2,4}/.test(v)) dateLike++;
+      if (/^[\d,.\-\sOoIl|]+$/.test(v) && /\d/.test(v)) digitLike++;
+    }
+
+    if (isDateHint || (nonEmpty > 0 && dateLike / nonEmpty >= 0.6)) {
+      for (const r of dataRows) {
+        if (!r[c]) continue;
+        r[c] = r[c].replace(/\s*\/\s*/g, '/').replace(/[Oo]/g, '0').replace(/[lI|]/g, '1').trim();
+      }
+    } else if (isIndexHint) {
+      for (const r of dataRows) {
+        if (!r[c]) continue;
+        const fixed = r[c].replace(/[Oo]/g, '0').replace(/[lI|]/g, '1').replace(/[^\d]/g, '');
+        if (fixed) r[c] = fixed;
+      }
+    } else if (isMoneyHint || (nonEmpty >= 3 && digitLike / nonEmpty >= 0.65 && !/เลขที่|รหัส|code|id/i.test(hdr))) {
+      for (const r of dataRows) {
+        if (!r[c]) continue;
+        let v = r[c].trim();
+        if (!/\d/.test(v)) continue;
+        v = v.replace(/[Oo]/g, '0').replace(/[lI|]/g, '1').replace(/\s+/g, '');
+        // แก้จุดหลักพันที่ OCR อ่านเป็นจุดแทนคอมม่า เช่น 216.642.86 → 216,642.86
+        const parts = v.split('.');
+        if (parts.length > 2) {
+          v = parts.slice(0, -1).join(',') + '.' + parts[parts.length - 1];
+        }
+        // ลบอักขระขยะรอบตัวเลข
+        v = v.replace(/^[^-\d]+/, '').replace(/[^\d]+$/, '');
+        if (v) r[c] = v;
+      }
+    }
+  }
+}
+
+function extractWordsFromTesseract(res: any): TextToken[] {
+  const tokens: TextToken[] = [];
+  if (!res?.data) return tokens;
+  const pushWord = (wd: any) => {
+    const txt = String(wd?.text || '').replace(/\s+/g, ' ').trim();
+    const b = wd?.bbox;
+    if (!txt || !b || b.x1 <= b.x0 || b.y1 <= b.y0) return;
+    const h = b.y1 - b.y0;
+    if (h < 4) return;
+    if (typeof wd.confidence === 'number' && wd.confidence < 25 && txt.length <= 2 && /^[|_~`'".,;:\-\\/+*=]+$/.test(txt)) return;
+    tokens.push({ text: txt, x0: b.x0, y0: b.y0, x1: b.x1, y1: b.y1, size: h });
+  };
+  if (Array.isArray(res.data.blocks)) {
+    for (const block of res.data.blocks) {
+      for (const para of block?.paragraphs || []) {
+        for (const line of para?.lines || []) {
+          if (Array.isArray(line?.words) && line.words.length > 0) {
+            for (const wd of line.words) pushWord(wd);
+          } else {
+            pushWord(line);
+          }
+        }
+      }
+    }
+  } else if (Array.isArray(res.data.words)) {
+    for (const wd of res.data.words) pushWord(wd);
+  }
+  return tokens;
+}
+
+function cropCleanCanvas(
+  src: HTMLCanvasElement,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  pad = 20,
+  scaleUp = 1
+): { canvas: HTMLCanvasElement; hasInk: boolean } {
+  const sx0 = Math.max(0, Math.floor(x0));
+  const sy0 = Math.max(0, Math.floor(y0));
+  const sx1 = Math.min(src.width, Math.ceil(x1));
+  const sy1 = Math.min(src.height, Math.ceil(y1));
+  const sw = Math.max(1, sx1 - sx0);
+  const sh = Math.max(1, sy1 - sy0);
+
+  const dw = Math.max(1, Math.round(sw * scaleUp));
+  const dh = Math.max(1, Math.round(sh * scaleUp));
+  const out = document.createElement('canvas');
+  out.width = dw + pad * 2;
+  out.height = dh + pad * 2;
+  const ctx = out.getContext('2d', { willReadFrequently: true })!;
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillRect(0, 0, out.width, out.height);
+  ctx.drawImage(src, sx0, sy0, sw, sh, pad, pad, dw, dh);
+
+  // เช็กว่ามีหมึกจริงในบริเวณภาพหรือไม่
+  const d = ctx.getImageData(pad, pad, dw, dh).data;
+  let dark = 0;
+  let total = 0;
+  for (let i = 0; i < d.length; i += 4 * 4) {
+    total++;
+    if (d[i] < 190) dark++;
+  }
+  return { canvas: out, hasInk: total > 0 && dark / total >= 0.004 };
+}
+
+/**
+ * อ่านตารางแบบมีเส้นกริดด้วย OCR โดย "ตัดเส้นตารางสีดำออกทั้งหมด" และส่ง OCR แยกทีละคอลัมน์ (Column-Strip PSM 6)
+ * ช่วยแก้ปัญหา Tesseract อ่านเส้นตารางเป็นอักษรขยะ (แพทรแทร/แกรรพ) และได้ความแม่นยำสูงขึ้นมาก
+ */
+async function ocrBorderedTable(
+  cleanPageCanvas: HTMLCanvasElement,
+  grid: DetectedGrid,
+  ocrWorker: any,
+  onProgress?: (msg: string) => void,
+  pageLabel = ''
+): Promise<{
+  docHeaders: string[];
+  tableHeaders: string[][];
+  dataRows: string[][];
+  hasExplicitTotalRow: boolean;
+  totalLabel: string;
+  headerMerges: Array<{ r0: number; c0: number; r1: number; c1: number }>;
+}> {
+  const cw = cleanPageCanvas.width;
+  const numRows = grid.hLinesPx.length - 1;
+  const numCols = grid.vLinesPx.length - 1;
+  const insetX = Math.max(3, Math.round(cw * 0.0022));
+  const insetY = Math.max(3, Math.round(cleanPageCanvas.height * 0.0018));
+
+  const runOcrWithPsm = async (canvas: HTMLCanvasElement, psm: '6' | '7'): Promise<TextToken[]> => {
+    try {
+      await ocrWorker.setParameters({ tessedit_pageseg_mode: psm });
+    } catch { /* ignore */ }
+    const res: any = await Promise.race([
+      ocrWorker.recognize(canvas, {}, { blocks: true }),
+      new Promise<null>(resolve => setTimeout(() => resolve(null), 35000)),
+    ]);
+    return extractWordsFromTesseract(res);
+  };
+
+  // 1) อ่านหัวเอกสารเหนือเส้นขอบบนของตาราง (ตัดขอบซ้าย/ขวา 2.5% กันเงารูเจาะกระดาษ)
+  const docHeaders: string[] = [];
+  if (grid.hLinesPx[0] > 30) {
+    const edgeTrim = Math.round(cw * 0.025);
+    const hdrCrop = cropCleanCanvas(cleanPageCanvas, edgeTrim, 4, cw - edgeTrim, grid.hLinesPx[0] - 4, 24, 1);
+    if (hdrCrop.hasInk) {
+      const hdrTokens = await runOcrWithPsm(hdrCrop.canvas, '6');
+      for (const ln of groupTokensIntoTextLines(hdrTokens)) {
+        const cleaned = normalizeCellText(ln);
+        if (cleaned) docHeaders.push(cleaned);
+      }
+    }
+  }
+
+  // 2) เตรียมโครงสร้างหัวตาราง (1 ชั้น หรือ 2 ชั้นแบบผสานเซลล์ เช่น ใบกำกับภาษี → ว.ด.ป / เล่มที่/เลขที่)
+  const hasTwoRowHeader = grid.subHeaderDividers.length > 0 && grid.subHeaderYPx !== null;
+  const tableHeaders: string[][] = hasTwoRowHeader
+    ? [new Array<string>(numCols).fill(''), new Array<string>(numCols).fill('')]
+    : [new Array<string>(numCols).fill('')];
+  const headerMerges: Array<{ r0: number; c0: number; r1: number; c1: number }> = [];
+
+  if (hasTwoRowHeader && grid.subHeaderYPx !== null) {
+    const mergedTopCols = new Set<number>();
+    for (const divIdx of grid.subHeaderDividers) {
+      const cLeft = divIdx - 1;
+      const cRight = divIdx;
+      if (cLeft >= 0 && cRight < numCols) {
+        const topCrop = cropCleanCanvas(
+          cleanPageCanvas,
+          grid.vLinesPx[cLeft] + insetX,
+          grid.hLinesPx[0] + insetY,
+          grid.vLinesPx[cRight + 1] - insetX,
+          grid.subHeaderYPx - insetY,
+          18,
+          1.2
+        );
+        if (topCrop.hasInk) {
+          const tks = await runOcrWithPsm(topCrop.canvas, '7');
+          tableHeaders[0][cLeft] = normalizeCellText(joinTokensClean(tks));
+        }
+        for (const subC of [cLeft, cRight]) {
+          const subCrop = cropCleanCanvas(
+            cleanPageCanvas,
+            grid.vLinesPx[subC] + insetX,
+            grid.subHeaderYPx + insetY,
+            grid.vLinesPx[subC + 1] - insetX,
+            grid.hLinesPx[1] - insetY,
+            18,
+            1.2
+          );
+          if (subCrop.hasInk) {
+            const tks = await runOcrWithPsm(subCrop.canvas, '7');
+            tableHeaders[1][subC] = normalizeCellText(joinTokensClean(tks));
+          }
+        }
+        headerMerges.push({ r0: 0, c0: cLeft, r1: 0, c1: cRight });
+        mergedTopCols.add(cLeft);
+        mergedTopCols.add(cRight);
+      }
+    }
+    for (let c = 0; c < numCols; c++) {
+      if (mergedTopCols.has(c)) continue;
+      const colHdrCrop = cropCleanCanvas(
+        cleanPageCanvas,
+        grid.vLinesPx[c] + insetX,
+        grid.hLinesPx[0] + insetY,
+        grid.vLinesPx[c + 1] - insetX,
+        grid.hLinesPx[1] - insetY,
+        18,
+        1.15
+      );
+      if (colHdrCrop.hasInk) {
+        const tks = await runOcrWithPsm(colHdrCrop.canvas, '6');
+        const lines = groupTokensIntoTextLines(tks).map(normalizeCellText).filter(Boolean);
+        tableHeaders[0][c] = lines.join('\n');
+      }
+      headerMerges.push({ r0: 0, c0: c, r1: 1, c1: c });
+    }
+  }
+
+  // 3) อ่านข้อมูลตารางแบบแยกทีละคอลัมน์ (Column-Strip OCR) โดยเว้นช่องสีขาวสะอาดระหว่างแถว — ไม่มีเส้นดำกวน!
+  const startGridRow = hasTwoRowHeader ? 1 : 0;
+  const gridBodyCount = numRows - startGridRow;
+  const cellTexts: string[][] = Array.from({ length: gridBodyCount }, () => new Array<string>(numCols).fill(''));
+  const padX = 24;
+  const padY = 20;
+  const rowGap = 18;
+
+  for (let c = 0; c < numCols; c++) {
+    onProgress?.(`กำลังอ่านคอลัมน์ ${c + 1}/${numCols} ${pageLabel}…`);
+    const colX0 = Math.floor(grid.vLinesPx[c] + insetX);
+    const colX1 = Math.ceil(grid.vLinesPx[c + 1] - insetX);
+    const colW = Math.max(8, colX1 - colX0);
+
+    // ประกอบภาพแถบคอลัมน์ (วางแต่ละเซลล์ของคอลัมน์นี้ลงบนพื้นขาวล้วนพร้อมช่องว่างระหว่างแถว 18px)
+    const slots: Array<{ gridRow: number; sy0: number; sy1: number; dstY0: number; dstY1: number; hasInk: boolean }> = [];
+    let totalH = padY;
+    for (let r = startGridRow; r < numRows; r++) {
+      const sy0 = Math.floor(grid.hLinesPx[r] + insetY);
+      const sy1 = Math.ceil(grid.hLinesPx[r + 1] - insetY);
+      const sh = Math.max(6, sy1 - sy0);
+      slots.push({ gridRow: r, sy0, sy1, dstY0: totalH, dstY1: totalH + sh, hasInk: false });
+      totalH += sh + rowGap;
+    }
+    totalH += padY;
+
+    const strip = document.createElement('canvas');
+    strip.width = colW + padX * 2;
+    strip.height = Math.max(40, totalH);
+    const sCtx = strip.getContext('2d', { willReadFrequently: true })!;
+    sCtx.fillStyle = '#FFFFFF';
+    sCtx.fillRect(0, 0, strip.width, strip.height);
+
+    for (const sl of slots) {
+      const sh = sl.sy1 - sl.sy0;
+      sCtx.drawImage(cleanPageCanvas, colX0, sl.sy0, colW, sh, padX, sl.dstY0, colW, sh);
+      // ตรวจว่ามีหมึกในเซลล์นี้หรือไม่
+      const d = sCtx.getImageData(padX, sl.dstY0, colW, sh).data;
+      let dark = 0, tot = 0;
+      for (let i = 0; i < d.length; i += 4 * 4) {
+        tot++;
+        if (d[i] < 190) dark++;
+      }
+      sl.hasInk = tot > 0 && dark / tot >= 0.005;
+    }
+
+    const colTokens = await runOcrWithPsm(strip, '6');
+
+    // จับคู่ token ที่ได้กลับไปยังแถวของมันอย่างแม่นยำตามพิกัด slot
+    const buckets: TextToken[][] = Array.from({ length: gridBodyCount }, () => []);
+    for (const tk of colTokens) {
+      const cy = (tk.y0 + tk.y1) / 2;
+      for (let si = 0; si < slots.length; si++) {
+        const sl = slots[si];
+        if (cy >= sl.dstY0 - rowGap * 0.45 && cy <= sl.dstY1 + rowGap * 0.45) {
+          buckets[si].push(tk);
+          break;
+        }
+      }
+    }
+
+    for (let si = 0; si < slots.length; si++) {
+      let text = normalizeCellText(joinTokensClean(buckets[si]));
+      // ถ้าเซลล์มีหมึกชัดแต่หลุดจาก Column-Strip → ซ่อมด้วย OCR เฉพาะเซลล์นั้น (PSM 7)
+      if (!text && slots[si].hasInk) {
+        const sl = slots[si];
+        const cellCrop = cropCleanCanvas(cleanPageCanvas, colX0, sl.sy0, colX1, sl.sy1, 20, colW < 90 ? 1.5 : 1.15);
+        const retryTokens = await runOcrWithPsm(cellCrop.canvas, '7');
+        text = normalizeCellText(joinTokensClean(retryTokens));
+      }
+      cellTexts[si][c] = text;
+    }
+  }
+
+  // แยกแถวหัวตาราง (กรณี 1 ชั้น) และแถวข้อมูล
+  let bodyRows: string[][];
+  if (hasTwoRowHeader) {
+    bodyRows = cellTexts.filter(r => r.some(c => c.length > 0));
+  } else {
+    if (cellTexts.length > 0) {
+      tableHeaders[0] = cellTexts[0];
+      bodyRows = cellTexts.slice(1).filter(r => r.some(c => c.length > 0));
+    } else {
+      bodyRows = [];
+    }
+  }
+
+  // ตรวจแถวรวมที่บรรทัดสุดท้าย (เช่น แถว "รวม" หน้าสุดท้ายของรายงานภาษีซื้อ)
+  let hasExplicitTotalRow = false;
+  let totalLabel = 'รวม';
+  if (bodyRows.length > 0 && isTotalRowText(bodyRows[bodyRows.length - 1])) {
+    hasExplicitTotalRow = true;
+    const foundLabel = bodyRows[bodyRows.length - 1].find(c => /รวม|total/i.test(c));
+    if (foundLabel) totalLabel = foundLabel.trim();
+    bodyRows = bodyRows.slice(0, -1);
+  }
+
+  polishExtractedColumns(tableHeaders, bodyRows);
+
+  return { docHeaders, tableHeaders, dataRows: bodyRows, hasExplicitTotalRow, totalLabel, headerMerges };
 }
 
 function reconstructTableFromGrid(
@@ -408,31 +883,26 @@ function reconstructTableFromGrid(
   const numRows = grid.hLines.length - 1;
   const numCols = grid.vLines.length - 1;
 
-  // แยกหัวเอกสารที่อยู่เหนือเส้นขอบบนของตาราง
   const aboveTokens = tokens.filter(t => (t.y0 + t.y1) / 2 < tableTop - 2);
   const docHeaders = groupTokensIntoTextLines(aboveTokens);
 
-  // จัดกลุ่ม token เข้าแต่ละเซลล์ (r, c) ของตาราง
+  const hasTwoRowHeader = grid.subHeaderDividers.length > 0 && grid.subHeaderY !== null;
+  const headerMerges: Array<{ r0: number; c0: number; r1: number; c1: number }> = [];
+  const tableHeaders: string[][] = hasTwoRowHeader
+    ? [new Array<string>(numCols).fill(''), new Array<string>(numCols).fill('')]
+    : [new Array<string>(numCols).fill('')];
+
   const cellBuckets: TextToken[][][] = Array.from({ length: numRows }, () =>
     Array.from({ length: numCols }, () => [])
   );
+  const topHeaderBuckets: TextToken[][] = Array.from({ length: numCols }, () => []);
+  const subHeaderBuckets: TextToken[][] = Array.from({ length: numCols }, () => []);
 
   for (const tk of tokens) {
     const cx = (tk.x0 + tk.x1) / 2;
     const cy = (tk.y0 + tk.y1) / 2;
     if (cy < tableTop - 2 || cy > tableBot + 4) continue;
 
-    // หาแถวที่ cy ตกลงไป
-    let rIdx = -1;
-    for (let r = 0; r < numRows; r++) {
-      if (cy >= grid.hLines[r] - 2 && cy <= grid.hLines[r + 1] + 2) {
-        rIdx = r;
-        break;
-      }
-    }
-    if (rIdx < 0) continue;
-
-    // หาคอลัมน์ที่ cx ตกลงไป
     let cIdx = -1;
     for (let c = 0; c < numCols; c++) {
       if (cx >= grid.vLines[c] - 3 && cx <= grid.vLines[c + 1] + 3) {
@@ -440,63 +910,58 @@ function reconstructTableFromGrid(
         break;
       }
     }
-    if (cIdx < 0) {
-      if (cx < grid.vLines[0]) cIdx = 0;
-      else if (cx > grid.vLines[numCols]) cIdx = numCols - 1;
+    if (cIdx < 0) cIdx = cx < grid.vLines[0] ? 0 : numCols - 1;
+
+    if (hasTwoRowHeader && grid.subHeaderY !== null && cy <= grid.hLines[1] + 2) {
+      if (cy < grid.subHeaderY) topHeaderBuckets[cIdx].push(tk);
+      else subHeaderBuckets[cIdx].push(tk);
+      continue;
     }
-    if (cIdx >= 0) cellBuckets[rIdx][cIdx].push(tk);
+
+    let rIdx = -1;
+    for (let r = 0; r < numRows; r++) {
+      if (cy >= grid.hLines[r] - 2 && cy <= grid.hLines[r + 1] + 2) {
+        rIdx = r;
+        break;
+      }
+    }
+    if (rIdx >= 0) cellBuckets[rIdx][cIdx].push(tk);
   }
 
-  const rawRows: string[][] = cellBuckets
-    .map(row => row.map(cell => normalizeCellText(joinTokensClean(cell))))
-    .filter(row => row.some(c => c.length > 0));
-
-  if (rawRows.length === 0) {
-    return { docHeaders, tableHeaders: [], dataRows: [], hasExplicitTotalRow: false, totalLabel: 'รวม', headerMerges: [] };
-  }
-
-  // ตรวจว่าหัวตารางมี 2 ชั้นหรือไม่ (เช่น มี subHeaderDividers หรือแถวที่ 2 ไม่มีข้อมูลตัวเลข/วันที่)
-  const hasTwoRowHeader =
-    rawRows.length >= 3 &&
-    (grid.subHeaderDividers.length > 0 ||
-      (!rawRows[1].some(c => parseExcelNumber(c).isNumber) && rawRows[1].some(c => c.length > 0) && rawRows[1].filter(c => !c).length >= 1));
-
-  const headerCount = hasTwoRowHeader ? 2 : 1;
-  const tableHeaders = rawRows.slice(0, headerCount);
-  let bodyRows = rawRows.slice(headerCount);
-
-  // สร้าง merge ของหัวตาราง 2 ชั้น (เช่น ใบกำกับภาษี ผสาน B:C และคอลัมน์อื่นผสานแนวตั้ง)
-  const headerMerges: Array<{ r0: number; c0: number; r1: number; c1: number }> = [];
-  if (headerCount === 2) {
+  let bodyRows: string[][];
+  if (hasTwoRowHeader) {
     const mergedTopCols = new Set<number>();
     for (const divIdx of grid.subHeaderDividers) {
-      // เส้น divIdx อยู่ระหว่างคอลัมน์ divIdx-1 กับ divIdx → ผสานแถว 0 แนวนอน
       const cLeft = divIdx - 1;
       const cRight = divIdx;
       if (cLeft >= 0 && cRight < numCols) {
-        // รวมข้อความหัวแถว 0 ไปไว้เซลล์ซ้าย
-        const combined = `${tableHeaders[0][cLeft]} ${tableHeaders[0][cRight]}`.trim();
-        tableHeaders[0][cLeft] = combined;
-        tableHeaders[0][cRight] = '';
+        tableHeaders[0][cLeft] = normalizeCellText(joinTokensClean([...topHeaderBuckets[cLeft], ...topHeaderBuckets[cRight]]));
+        tableHeaders[1][cLeft] = normalizeCellText(joinTokensClean(subHeaderBuckets[cLeft]));
+        tableHeaders[1][cRight] = normalizeCellText(joinTokensClean(subHeaderBuckets[cRight]));
         headerMerges.push({ r0: 0, c0: cLeft, r1: 0, c1: cRight });
         mergedTopCols.add(cLeft);
         mergedTopCols.add(cRight);
       }
     }
-    // คอลัมน์ที่ไม่ได้ถูกแบ่งย่อยในแถว 1 → ผสานแนวตั้ง (r0=0..r1=1) และรวมข้อความขึ้นแถว 0
     for (let c = 0; c < numCols; c++) {
       if (mergedTopCols.has(c)) continue;
-      const topTxt = tableHeaders[0][c];
-      const botTxt = tableHeaders[1][c];
-      if (botTxt) {
-        tableHeaders[0][c] = topTxt ? `${topTxt}\n${botTxt}` : botTxt;
-        tableHeaders[1][c] = '';
-      }
+      const t1 = normalizeCellText(joinTokensClean(topHeaderBuckets[c]));
+      const t2 = normalizeCellText(joinTokensClean(subHeaderBuckets[c]));
+      tableHeaders[0][c] = t1 && t2 ? `${t1}\n${t2}` : (t1 || t2);
       headerMerges.push({ r0: 0, c0: c, r1: 1, c1: c });
     }
+    bodyRows = cellBuckets
+      .slice(1)
+      .map(row => row.map(cell => normalizeCellText(joinTokensClean(cell))))
+      .filter(row => row.some(c => c.length > 0));
+  } else {
+    const rawRows = cellBuckets
+      .map(row => row.map(cell => normalizeCellText(joinTokensClean(cell))))
+      .filter(row => row.some(c => c.length > 0));
+    if (rawRows.length > 0) tableHeaders[0] = rawRows[0];
+    bodyRows = rawRows.slice(1);
   }
 
-  // ตรวจแถวรวมที่บรรทัดสุดท้าย
   let hasExplicitTotalRow = false;
   let totalLabel = 'รวม';
   if (bodyRows.length > 0 && isTotalRowText(bodyRows[bodyRows.length - 1])) {
@@ -506,6 +971,7 @@ function reconstructTableFromGrid(
     bodyRows = bodyRows.slice(0, -1);
   }
 
+  polishExtractedColumns(tableHeaders, bodyRows);
   return { docHeaders, tableHeaders, dataRows: bodyRows, hasExplicitTotalRow, totalLabel, headerMerges };
 }
 
@@ -523,7 +989,6 @@ function reconstructBorderlessTable(
     return { docHeaders: [], tableHeaders: [], dataRows: [], hasExplicitTotalRow: false, totalLabel: 'รวม' };
   }
 
-  // จัดกลุ่มตามบรรทัดแนวนอน
   const sorted = [...tokens].sort((a, b) => (a.y0 + a.y1) / 2 - (b.y0 + b.y1) / 2 || a.x0 - b.x0);
   const rows: TextToken[][] = [];
   for (const tk of sorted) {
@@ -542,7 +1007,6 @@ function reconstructBorderlessTable(
     else rows.push([tk]);
   }
 
-  // แยกแต่ละบรรทัดออกเป็นกลุ่มคอลัมน์ตามช่องว่างแนวนอน
   const splitRowChunks = (row: TextToken[]): Array<{ x0: number; x1: number; text: string }> => {
     const r = [...row].sort((a, b) => a.x0 - b.x0);
     const medH = Math.max(8, r.reduce((s, k) => s + k.size, 0) / r.length);
@@ -561,7 +1025,6 @@ function reconstructBorderlessTable(
   };
 
   const rowChunks = rows.map(splitRowChunks).filter(r => r.length > 0);
-  // หาบรรทัดแรกที่เป็นตาราง (มี >= 2 คอลัมน์)
   const firstTableIdx = rowChunks.findIndex(r => r.length >= 2);
   if (firstTableIdx < 0) {
     return {
@@ -576,7 +1039,6 @@ function reconstructBorderlessTable(
   const docHeaders = rowChunks.slice(0, firstTableIdx).map(r => r.map(c => c.text).join(' '));
   const tableChunks = rowChunks.slice(firstTableIdx);
 
-  // หาขอบคอลัมน์จากการซ้อนทับช่วง X ของแถวในตาราง
   const binSize = 4;
   const numBins = Math.ceil(pageW / binSize) + 1;
   const occ = new Uint16Array(numBins);
@@ -589,7 +1051,6 @@ function reconstructBorderlessTable(
     }
   }
 
-  // แยกช่วงคอลัมน์ที่ต่อเนื่อง (occ > 0)
   const colBands: Array<{ x0: number; x1: number }> = [];
   let inBand = false;
   let bStart = 0;
@@ -640,6 +1101,7 @@ function reconstructBorderlessTable(
     dataRows = dataRows.slice(0, -1);
   }
 
+  polishExtractedColumns(tableHeaders, dataRows);
   return { docHeaders, tableHeaders, dataRows, hasExplicitTotalRow, totalLabel };
 }
 
@@ -975,6 +1437,27 @@ export async function convertPdfToExcel(
   let usedOcr = false;
   let gridDetectedPages = 0;
 
+  const ensureOcrWorker = async () => {
+    if (ocrWorker || ocrFailed) return ocrWorker;
+    try {
+      const tesseractMod: any = await import('tesseract.js');
+      const createWorker = tesseractMod.createWorker || tesseractMod.default?.createWorker;
+      if (!createWorker) {
+        ocrFailed = true;
+        return null;
+      }
+      ocrWorker = await createWorker('tha+eng', 1, {
+        workerPath: '/tesseract/worker.min.js',
+        corePath: '/tesseract/',
+        errorHandler: () => { /* suppress */ },
+      });
+      return ocrWorker;
+    } catch {
+      ocrFailed = true;
+      return null;
+    }
+  };
+
   const mulTransform = (m1: number[], m2: number[]): number[] => [
     m1[0] * m2[0] + m1[2] * m2[1],
     m1[1] * m2[0] + m1[3] * m2[1],
@@ -988,34 +1471,15 @@ export async function convertPdfToExcel(
 
   try {
     for (let p = 1; p <= pageCount; p++) {
-      onProgress?.(`กำลังวิเคราะห์โครงสร้างตารางหน้า ${p}/${pageCount}…`);
+      onProgress?.(`กำลังวิเคราะห์ตารางหน้า ${p}/${pageCount}…`);
       const page = await doc.getPage(p);
       const vp1 = page.getViewport({ scale: 1 });
       const pageW = vp1.width;
       const pageH = vp1.height;
 
-      // เรนเดอร์หน้าเพื่อหาเส้นกริดตาราง (และใช้ต่อหากต้องทำ OCR หน้าสแกน)
-      const renderScale = Math.min(2.8, Math.max(2.0, 2200 / Math.max(1, pageW, pageH)));
-      const vp = page.getViewport({ scale: renderScale });
-      const canvas = document.createElement('canvas');
-      canvas.width = Math.max(1, Math.ceil(vp.width));
-      canvas.height = Math.max(1, Math.ceil(vp.height));
-      const ctx = canvas.getContext('2d', { willReadFrequently: true });
-      let grid: DetectedGrid | null = null;
-      let frameData: ImageData | null = null;
-
-      if (ctx) {
-        ctx.fillStyle = '#FFFFFF';
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
-        await page.render({ canvasContext: ctx, viewport: vp }).promise;
-        frameData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-        grid = detectTableGrid(frameData.data, canvas.width, canvas.height, pageW, pageH);
-        if (grid) gridDetectedPages++;
-      }
-
-      // ชั้นที่ 1: สกัดข้อความดิจิทัลจาก pdf.js textContent
+      // 1) ตรวจข้อความดิจิทัลก่อน
       const tc = await page.getTextContent();
-      const tokens: TextToken[] = [];
+      const digitalTokens: TextToken[] = [];
       for (const it of (tc.items || []) as any[]) {
         if (!it || typeof it.str !== 'string' || !it.str.trim()) continue;
         const m = Array.isArray(it.transform) && it.transform.length === 6 ? it.transform : [1, 0, 0, 1, 0, 0];
@@ -1025,100 +1489,105 @@ export async function convertPdfToExcel(
         const y1 = tx[5];
         const y0 = Math.max(0, y1 - size * 0.9);
         const w = Math.max(size * 0.4, typeof it.width === 'number' && it.width > 0 ? it.width : it.str.length * size * 0.45);
-        tokens.push({ text: it.str.trim(), x0, y0, x1: x0 + w, y1, size });
+        digitalTokens.push({ text: it.str.trim(), x0, y0, x1: x0 + w, y1, size });
       }
 
-      if (tokens.length >= 4) {
+      const isDigitalPage = digitalTokens.length >= 6;
+
+      // 2) เรนเดอร์หน้าเป็นภาพความละเอียดสูง + ปรับตรง (Auto-Deskew สำหรับหน้าสแกน) + หาเส้นกริดตาราง
+      const renderScale = isDigitalPage
+        ? Math.min(2.2, Math.max(1.5, 1600 / Math.max(1, pageW, pageH)))
+        : Math.min(3.2, Math.max(2.4, 2500 / Math.max(1, pageW, pageH)));
+      const vp = page.getViewport({ scale: renderScale });
+      const rawCanvas = document.createElement('canvas');
+      rawCanvas.width = Math.max(1, Math.ceil(vp.width));
+      rawCanvas.height = Math.max(1, Math.ceil(vp.height));
+      const rawCtx = rawCanvas.getContext('2d', { willReadFrequently: true });
+
+      let workCanvas = rawCanvas;
+      let grid: DetectedGrid | null = null;
+
+      if (rawCtx) {
+        rawCtx.fillStyle = '#FFFFFF';
+        rawCtx.fillRect(0, 0, rawCanvas.width, rawCanvas.height);
+        await page.render({ canvasContext: rawCtx, viewport: vp }).promise;
+
+        if (!isDigitalPage) {
+          // หน้าสแกน: ปรับภาพให้ตรง 0° ก่อน เพื่อจับเส้นตารางได้ครบทุกเส้นแม้ภาพเอียงเล็กน้อย
+          const rawImg = rawCtx.getImageData(0, 0, rawCanvas.width, rawCanvas.height);
+          const skewDeg = estimateSkewAngle(rawImg.data, rawCanvas.width, rawCanvas.height);
+          workCanvas = deskewCanvasIfNeeded(rawCanvas, skewDeg);
+          const wCtx = workCanvas.getContext('2d', { willReadFrequently: true })!;
+          const wImg = wCtx.getImageData(0, 0, workCanvas.width, workCanvas.height);
+          // ปรับกระดาษสี (เช่น สีเหลือง) ให้เป็นพื้นขาวสะอาดก่อนตรวจกริดและรัน OCR
+          whitenPaperInPlace(wImg);
+          wCtx.putImageData(wImg, 0, 0);
+          grid = detectTableGrid(wImg.data, workCanvas.width, workCanvas.height, pageW, pageH);
+        } else {
+          const rawImg = rawCtx.getImageData(0, 0, rawCanvas.width, rawCanvas.height);
+          grid = detectTableGrid(rawImg.data, rawCanvas.width, rawCanvas.height, pageW, pageH);
+        }
+        if (grid) gridDetectedPages++;
+      }
+
+      if (isDigitalPage) {
         usedDigital = true;
-      } else if (ctx && frameData && !ocrFailed) {
-        // ชั้นที่ 2: หน้าสแกน (ไม่มี Text Layer) → ปรับคอนทราสต์รองรับกระดาษสี แล้วรัน OCR ไทย+อังกฤษ
-        onProgress?.(`กำลังอ่านตารางด้วย OCR (ไทย+อังกฤษ) หน้า ${p}/${pageCount}…`);
-        const img = frameData.data;
-        const sampleLums: number[] = [];
-        for (let i = 0; i < img.length; i += 4 * 37) {
-          sampleLums.push(0.299 * img[i] + 0.587 * img[i + 1] + 0.114 * img[i + 2]);
-        }
-        sampleLums.sort((a, b) => a - b);
-        const paperLum = Math.max(190, sampleLums[Math.floor(sampleLums.length * 0.85)] || 240);
-        for (let i = 0; i < img.length; i += 4) {
-          const lum = 0.299 * img[i] + 0.587 * img[i + 1] + 0.114 * img[i + 2];
-          const v = lum >= paperLum - 6 ? 255 : Math.max(0, Math.min(255, Math.round(255 * Math.pow(lum / paperLum, 1.45))));
-          img[i] = v;
-          img[i + 1] = v;
-          img[i + 2] = v;
-        }
-        ctx.putImageData(frameData, 0, 0);
-
-        try {
-          if (!ocrWorker) {
-            const tesseractMod: any = await import('tesseract.js');
-            const createWorker = tesseractMod.createWorker || tesseractMod.default?.createWorker;
-            if (!createWorker) {
-              ocrFailed = true;
-            } else {
-              ocrWorker = await createWorker('tha+eng', 1, {
-                workerPath: '/tesseract/worker.min.js',
-                corePath: '/tesseract/',
-                errorHandler: () => { /* suppress */ },
-              });
-            }
-          }
-
-          if (ocrWorker) {
-            const res: any = await Promise.race([
-              ocrWorker.recognize(canvas, {}, { blocks: true }),
-              new Promise<null>(resolve => setTimeout(() => resolve(null), 45000)),
-            ]);
-            if (res?.data) {
-              const sx = pageW / canvas.width;
-              const sy = pageH / canvas.height;
-              const pushWord = (wd: any) => {
-                const txt = String(wd?.text || '').replace(/\s+/g, ' ').trim();
-                const b = wd?.bbox;
-                if (!txt || !b || b.x1 <= b.x0 || b.y1 <= b.y0) return;
-                const h = (b.y1 - b.y0) * sy;
-                if (h < 3 || h > 54) return;
-                if (typeof wd.confidence === 'number' && wd.confidence < 30 && txt.length <= 2 && /^[|_~`'".,;:\-\\/+*=]+$/.test(txt)) return;
-                tokens.push({
-                  text: txt,
-                  x0: b.x0 * sx,
-                  y0: b.y0 * sy,
-                  x1: b.x1 * sx,
-                  y1: b.y1 * sy,
-                  size: Math.max(7, Math.min(28, h)),
-                });
-              };
-              if (Array.isArray(res.data.blocks)) {
-                for (const block of res.data.blocks) {
-                  for (const para of block?.paragraphs || []) {
-                    for (const line of para?.lines || []) {
-                      if (Array.isArray(line?.words) && line.words.length > 0) {
-                        for (const wd of line.words) pushWord(wd);
-                      } else {
-                        pushWord(line);
-                      }
-                    }
-                  }
-                }
-              } else if (Array.isArray(res.data.words)) {
-                for (const wd of res.data.words) pushWord(wd);
-              }
-              if (tokens.length > 0) usedOcr = true;
-            }
-          }
-        } catch {
-          ocrFailed = true;
+        const extracted = grid
+          ? reconstructTableFromGrid(digitalTokens, grid)
+          : { ...reconstructBorderlessTable(digitalTokens, pageW), headerMerges: [] };
+        pageSheets.push({ name: `หน้า ${p}`, ...extracted });
+      } else {
+        // หน้าสแกน → รัน OCR
+        const worker = await ensureOcrWorker();
+        if (worker && grid) {
+          // เส้นกริดครบ: อ่านแบบตัดเส้นตารางออก + แยกทีละคอลัมน์ (Column-Strip OCR) → แม่นยำและไม่มีอักษรขยะจากเส้นตาราง!
+          usedOcr = true;
+          const extracted = await ocrBorderedTable(
+            workCanvas,
+            grid,
+            worker,
+            onProgress,
+            `(หน้า ${p}/${pageCount})`
+          );
+          pageSheets.push({ name: `หน้า ${p}`, ...extracted });
+        } else if (worker) {
+          // หน้าสแกนแบบไม่มีเส้นตาราง
+          onProgress?.(`กำลังอ่านข้อความ OCR หน้า ${p}/${pageCount}…`);
+          try {
+            await worker.setParameters({ tessedit_pageseg_mode: '6' });
+          } catch { /* ignore */ }
+          const res: any = await Promise.race([
+            worker.recognize(workCanvas, {}, { blocks: true }),
+            new Promise<null>(resolve => setTimeout(() => resolve(null), 45000)),
+          ]);
+          const sx = pageW / workCanvas.width;
+          const sy = pageH / workCanvas.height;
+          const ocrTokens = extractWordsFromTesseract(res).map(t => ({
+            text: t.text,
+            x0: t.x0 * sx,
+            y0: t.y0 * sy,
+            x1: t.x1 * sx,
+            y1: t.y1 * sy,
+            size: Math.max(7, Math.min(28, t.size * sy)),
+          }));
+          if (ocrTokens.length > 0) usedOcr = true;
+          pageSheets.push({
+            name: `หน้า ${p}`,
+            ...reconstructBorderlessTable(ocrTokens, pageW),
+            headerMerges: [],
+          });
+        } else {
+          pageSheets.push({
+            name: `หน้า ${p}`,
+            docHeaders: [],
+            tableHeaders: [['ไม่พบข้อความในหน้านี้']],
+            dataRows: [],
+            hasExplicitTotalRow: false,
+            totalLabel: 'รวม',
+            headerMerges: [],
+          });
         }
       }
-
-      const extracted = grid
-        ? reconstructTableFromGrid(tokens, grid)
-        : { ...reconstructBorderlessTable(tokens, pageW), headerMerges: [] };
-
-      pageSheets.push({
-        name: `หน้า ${p}`,
-        ...extracted,
-      });
     }
   } finally {
     if (ocrWorker) {
@@ -1143,7 +1612,6 @@ export async function convertPdfToExcel(
     for (let i = 1; i < pageSheets.length; i++) {
       const sh = pageSheets[i];
       for (const r of sh.dataRows) {
-        // ปรับจำนวนคอลัมน์ให้ตรงกับชีตหลัก
         const padded = r.length >= baseCols ? r.slice(0, baseCols) : [...r, ...new Array(baseCols - r.length).fill('')];
         mergedRows.push(padded);
       }
