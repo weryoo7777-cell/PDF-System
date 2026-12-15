@@ -370,7 +370,7 @@ export async function pdfToDocxKeepLayout(input: Uint8Array, o: PdfToWordOptions
     const pageFrames = framesByPage[p];
     for (let i = 0; i < pageFrames.length; i++) {
       const f = pageFrames[i];
-      let nextLeft = W - 2;
+      let nextLeft = W - 12;
       for (let j = 0; j < pageFrames.length; j++) {
         if (i === j) continue;
         const oF = pageFrames[j];
@@ -379,8 +379,8 @@ export async function pdfToDocxKeepLayout(input: Uint8Array, o: PdfToWordOptions
           nextLeft = oF.x - 2;
         }
       }
-      const maxRoom = Math.max(f.w, nextLeft - f.x);
-      f.w = Math.min(maxRoom, Math.max(f.w, f.w * 1.2 + f.size * 1.5));
+      const maxRoom = Math.max(20, nextLeft - f.x);
+      f.w = Math.min(maxRoom, Math.max(f.w, f.w * 1.15 + f.size));
     }
 
     pages.push({ w: W, h: H, frames: pageFrames, bg: null });
