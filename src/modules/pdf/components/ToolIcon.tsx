@@ -279,6 +279,21 @@ export const ToolIcon: React.FC<ToolIconProps> = ({ toolId, size = 48, className
           </>
         );
 
+      case 'pdf_to_excel':
+        // Crisp Excel Emerald table grid tile with coral PDF corner badge & X mark
+        return (
+          <>
+            <rect x="10" y="10" width="32" height="32" rx="5.5" fill="#1D8A56" />
+            <rect x="14" y="15" width="24" height="5" rx="1.2" fill="#FFFFFF" opacity="0.92" />
+            <rect x="14" y="22.5" width="11" height="4.5" rx="1" fill="#FFFFFF" opacity="0.55" />
+            <rect x="27" y="22.5" width="11" height="4.5" rx="1" fill="#FFFFFF" opacity="0.85" />
+            <rect x="14" y="29.5" width="11" height="4.5" rx="1" fill="#FFFFFF" opacity="0.55" />
+            <rect x="27" y="29.5" width="11" height="4.5" rx="1" fill="#FFFFFF" opacity="0.85" />
+            <rect x="4" y="5" width="20" height="14" rx="3" fill="#E54D42" stroke="#FFFFFF" strokeWidth="1.8" />
+            <text x="14" y="15" textAnchor="middle" fill="#FFFFFF" fontSize="7.5" fontWeight="800" fontFamily="system-ui, sans-serif">PDF</text>
+          </>
+        );
+
       case 'bank_statement':
         // Iconic Excel Green "X" tile with small coral PDF corner badge
         return (

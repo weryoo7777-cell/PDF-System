@@ -62,6 +62,10 @@ import {
   type ExcelCleanOptions,
   type ExcelCleanResult,
 } from '../services/excelCleanCore';
+import {
+  convertPdfToExcel,
+  type PdfToExcelResult,
+} from '../services/pdfToExcelCore';
 import { generatePowerOfAttorneyPdf } from '../services/templates/powerOfAttorneyPdf';
 import { generateSalaryCertPdf } from '../services/templates/salaryCertPdf';
 import { generateRentContractPdf, DEFAULT_RENT_CLAUSES } from '../services/templates/rentContractPdf';
@@ -90,10 +94,10 @@ type ToolType =
   // 1. Pages (10)
   | 'merge' | 'organize' | 'split' | 'delete' | 'rotate'
   | 'n_up' | 'resize_pages' | 'split_by_size' | 'crop_margins' | 'remove_blank'
-  // 2. Convert (16)
+  // 2. Convert (17)
   | 'img_to_pdf' | 'pdf_to_img' | 'long_image' | 'extract_text'
   | 'ocr_pdf' | 'compress' | 'grayscale' | 'compress_images'
-  | 'compare_pdf' | 'scan_enhance' | 'pdf_to_word' | 'bank_statement'
+  | 'compare_pdf' | 'scan_enhance' | 'pdf_to_word' | 'pdf_to_excel' | 'bank_statement'
   | 'word_to_pdf' | 'excel_to_pdf' | 'ppt_to_pdf' | 'translate_pdf'
   // 3. Edit & Sign (11)
   | 'watermark' | 'page_numbers' | 'header_footer'
@@ -587,6 +591,21 @@ const TOOL_CATALOG: ToolMeta[] = [
     
     step2Label: 'ตั้งค่าการแปลง Word',
     ctaLabel: 'แปลงเป็น Word และดาวน์โหลด',
+  },
+  {
+    id: 'pdf_to_excel',
+    category: 'convert',
+    theme: 'teal',
+    name: 'PDF เป็น Excel',
+    enName: 'PDF to Excel (.xlsx)',
+    title: 'แปลงตารางและรายงาน PDF เป็นไฟล์ Excel (.xlsx) พร้อมจัดรูปแบบและสูตร SUM',
+    description: 'ดึงตาราง รายงานภาษี บิล หรือเอกสารสแกนเป็น Excel (.xlsx) พร้อมจัดคอลัมน์ เส้นกรอบ และสูตรรวมยอดอัตโนมัติ',
+    uploadLabel: 'เลือกไฟล์ PDF ที่ต้องการแปลงเป็น Excel (.xlsx)',
+    uploadSubtext: 'รองรับทั้ง PDF ดิจิทัลและ PDF สแกน (ตรวจเส้นตาราง + OCR ไทย/อังกฤษ + สูตร =SUM อัตโนมัติ)',
+    badge: 'เป็น .xlsx',
+    icon: FileSpreadsheet,
+    step2Label: 'ตั้งค่าการแปลง Excel',
+    ctaLabel: 'แปลงเป็น Excel (.xlsx) และดาวน์โหลด',
   },
   {
     id: 'bank_statement',
@@ -1368,6 +1387,11 @@ export default function PdfTools() {
   // Excel Clean & Unhide states
   const [excelCleanOptions, setExcelCleanOptions] = useState<ExcelCleanOptions>(DEFAULT_EXCEL_CLEAN_OPTIONS);
   const [excelCleanResult, setExcelCleanResult] = useState<ExcelCleanResult | null>(null);
+  // PDF to Excel states
+  const [pdfToExcelSheetMode, setPdfToExcelSheetMode] = useState<'merge' | 'per_page'>('merge');
+  const [pdfToExcelAutoSum, setPdfToExcelAutoSum] = useState<boolean>(true);
+  const [pdfToExcelProgress, setPdfToExcelProgress] = useState<string>('');
+  const [pdfToExcelSummary, setPdfToExcelSummary] = useState<PdfToExcelResult['summary'] | null>(null);
   const [barcodeInputText, setBarcodeInputText] = useState('QS20261120001');
   const [barcodeFormat, setBarcodeFormat] = useState('CODE128');
   // ใบเสนอราคา: ข้อมูลทั้งฟอร์ม (บริษัท/ผู้ขาย/การชำระเงิน จำไว้ในเบราว์เซอร์ — ดู QuotationForm)
@@ -2314,6 +2338,7 @@ export default function PdfTools() {
       setCompareResult(null);
       setImgCompressResult(null);
       setExcelCleanResult(null);
+      setPdfToExcelSummary(null);
     };
 
     if (activeTool === 'repair') {
@@ -3135,6 +3160,16 @@ export default function PdfTools() {
         setPdfToWordProgress('กำลังเตรียมแปลงไฟล์ PDF เป็น Word…');
         const docxBlob = await pdfToDocx(files[0], pdfjs, pdfToWordLayout, (msg) => setPdfToWordProgress(msg));
         handleProcessSuccess(docxBlob, `${files[0].name.replace(/\.[^/.]+$/, '')}.docx`, 'แปลง PDF เป็น Word (.docx)');
+      } else if (activeTool === 'pdf_to_excel') {
+        setPdfToExcelSummary(null);
+        setPdfToExcelProgress('กำลังเตรียมวิเคราะห์ตารางใน PDF…');
+        const excelRes = await convertPdfToExcel(files[0], pdfjs, {
+          sheetMode: pdfToExcelSheetMode,
+          autoSum: pdfToExcelAutoSum,
+          onProgress: (msg) => setPdfToExcelProgress(msg),
+        });
+        setPdfToExcelSummary(excelRes.summary);
+        handleProcessSuccess(excelRes.blob, `${files[0].name.replace(/\.[^/.]+$/, '')}.xlsx`, 'แปลง PDF เป็น Excel (.xlsx)');
       } else if (activeTool === 'bank_statement') {
         const xlsxBlob = await pdfToExcel(files[0], pdfjs);
         handleProcessSuccess(xlsxBlob, `${files[0].name.replace(/\.[^/.]+$/, '')}_statement.xlsx`, 'แปลงเป็น Excel (.xlsx)');
@@ -3180,6 +3215,7 @@ export default function PdfTools() {
       // (กันไม่ให้ค่าค้างไปล็อกไฟล์ของเครื่องมือแก้ไขบนหน้าที่ดาวน์โหลดผ่าน onDownload)
       relockOutputRef.current = null;
       setPdfToWordProgress('');
+      setPdfToExcelProgress('');
       setIsProcessing(false);
     }
   };
@@ -8001,6 +8037,110 @@ export default function PdfTools() {
                     <div className="p-3 rounded-xl bg-purple-50 border border-purple-200 text-xs text-purple-800 font-medium flex items-center gap-2">
                       <span className="w-2 h-2 rounded-full bg-purple-500 animate-pulse shrink-0" />
                       <span>{pdfToWordProgress}</span>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* PDF TO EXCEL INSPECTOR */}
+              {activeTool === 'pdf_to_excel' && (
+                <div className="space-y-4">
+                  <div className="p-4 bg-purple-50/70 rounded-2xl border border-purple-200/80 text-xs text-purple-950 leading-relaxed">
+                    📊 <strong>แปลง PDF เป็น Excel (.xlsx) อัจฉริยะ:</strong>
+                    <ul className="mt-1.5 space-y-1 text-[11px] text-purple-900 list-disc pl-4">
+                      <li><strong>ตรวจจับเส้นตารางอัตโนมัติ:</strong> แยกหัวเอกสาร, หัวตารางผสานเซลล์, คอลัมน์ และแถวข้อมูลได้อย่างแม่นยำ</li>
+                      <li><strong>รองรับทั้งไฟล์ดิจิทัลและไฟล์สแกน:</strong> หากเป็นภาพสแกน (รวมถึงกระดาษสี เช่น รายงานภาษีซื้อ) ระบบจะรัน OCR ไทย+อังกฤษให้อัตโนมัติ</li>
+                      <li><strong>พร้อมใช้งานบัญชีทันที:</strong> จัดฟอนต์ TH Sarabun New, ฟอร์แมตตัวเลข <code className="font-mono">#,##0.00</code>, ตรึงหัวตาราง และใส่สูตร <code className="font-mono">=SUM(...)</code> ให้ครบ</li>
+                    </ul>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-slate-800 mb-1.5">การจัดเรียงชีต (หลายหน้า)</label>
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setPdfToExcelSheetMode('merge')}
+                        className={`py-2.5 px-3 text-xs rounded-xl border font-bold transition-all ${
+                          pdfToExcelSheetMode === 'merge'
+                            ? 'bg-purple-50 text-purple-900 border-purple-400 ring-1 ring-purple-400'
+                            : 'bg-white text-slate-700 border-slate-200 hover:bg-purple-50/40'
+                        }`}
+                      >
+                        รวมทุกหน้าเป็นชีตเดียว
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPdfToExcelSheetMode('per_page')}
+                        className={`py-2.5 px-3 text-xs rounded-xl border font-bold transition-all ${
+                          pdfToExcelSheetMode === 'per_page'
+                            ? 'bg-purple-50 text-purple-900 border-purple-400 ring-1 ring-purple-400'
+                            : 'bg-white text-slate-700 border-slate-200 hover:bg-purple-50/40'
+                        }`}
+                      >
+                        แยกชีตทีละหน้า
+                      </button>
+                    </div>
+                  </div>
+
+                  <label className="flex items-start gap-2.5 p-3 rounded-xl bg-white border border-purple-200/80 cursor-pointer hover:bg-purple-50/40 transition-colors">
+                    <input
+                      type="checkbox"
+                      checked={pdfToExcelAutoSum}
+                      onChange={(e) => setPdfToExcelAutoSum(e.target.checked)}
+                      className="mt-0.5 rounded border-purple-300 text-purple-600 focus:ring-purple-400"
+                    />
+                    <div className="text-xs">
+                      <div className="font-bold text-slate-800">ใส่สูตรรวมยอด =SUM(...) อัตโนมัติ</div>
+                      <div className="text-[11px] text-slate-500 mt-0.5">คำนวณยอดรวมในคอลัมน์ตัวเลขเงิน/ภาษีพร้อมเส้นขอบคู่ด้านล่าง</div>
+                    </div>
+                  </label>
+
+                  {isProcessing && pdfToExcelProgress && (
+                    <div className="p-3 rounded-xl bg-purple-50 border border-purple-200 text-xs text-purple-800 font-medium flex items-center gap-2">
+                      <span className="w-2 h-2 rounded-full bg-purple-500 animate-pulse shrink-0" />
+                      <span>{pdfToExcelProgress}</span>
+                    </div>
+                  )}
+
+                  {pdfToExcelSummary && !isProcessing && (
+                    <div className="p-3.5 rounded-2xl bg-emerald-50/80 border border-emerald-200 text-xs text-emerald-950 space-y-2">
+                      <div className="font-bold flex items-center justify-between">
+                        <span>✓ แปลงเป็น Excel สำเร็จ</span>
+                        <span className="text-[11px] px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">
+                          {pdfToExcelSummary.engineUsed === 'ocr'
+                            ? 'OCR ไทย+อังกฤษ'
+                            : pdfToExcelSummary.engineUsed === 'hybrid'
+                            ? 'ดิจิทัล + OCR'
+                            : 'ข้อความดิจิทัล'}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-3 gap-2 text-[11px] text-emerald-900">
+                        <div className="bg-white/80 rounded-lg p-2 border border-emerald-100 text-center">
+                          <div className="font-bold text-sm">{pdfToExcelSummary.pageCount}</div>
+                          <div className="text-emerald-700">หน้า PDF</div>
+                        </div>
+                        <div className="bg-white/80 rounded-lg p-2 border border-emerald-100 text-center">
+                          <div className="font-bold text-sm">{pdfToExcelSummary.dataRowCount}</div>
+                          <div className="text-emerald-700">แถวข้อมูล</div>
+                        </div>
+                        <div className="bg-white/80 rounded-lg p-2 border border-emerald-100 text-center">
+                          <div className="font-bold text-sm">{pdfToExcelSummary.colCount}</div>
+                          <div className="text-emerald-700">คอลัมน์</div>
+                        </div>
+                      </div>
+                      {pdfToExcelSummary.columnTotals.length > 0 && (
+                        <div className="pt-1.5 border-t border-emerald-200/70 space-y-1">
+                          <div className="text-[11px] font-bold text-emerald-800">ยอดรวมที่คำนวณได้ (=SUM):</div>
+                          {pdfToExcelSummary.columnTotals.map((ct) => (
+                            <div key={ct.colIndex} className="flex items-center justify-between text-[11px] bg-white/80 rounded-lg px-2.5 py-1.5 border border-emerald-100">
+                              <span className="text-slate-700 truncate pr-2">{ct.header.replace(/\n/g, ' ')}</span>
+                              <span className="font-mono font-bold text-emerald-900">
+                                {ct.sum.toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
