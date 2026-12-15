@@ -35,6 +35,10 @@ export interface FallbackTextRun {
   bold?: boolean;
   italic?: boolean;
   color?: string;
+  /** สัดส่วนขยาย/บีบความกว้างตัวอักษรใน Word (เปอร์เซ็นต์ เช่น 88–100) เพื่อให้ความกว้างบรรทัดตรงต้นฉบับ */
+  scaleX?: number;
+  /** กล่องพิกัดหมึกจริงแบบแน่น (เช่น ระดับคำ) สำหรับเกลี่ยลบเฉพาะจุดบนภาพพื้นหลังโดยไม่กินเส้นหรือบรรทัดข้างเคียง */
+  maskBoxes?: MaskBox[];
 }
 
 export interface MaskBox {
@@ -96,6 +100,7 @@ interface Frame {
   italic: boolean;
   color: string;
   lineH: number;
+  scaleX?: number;
 }
 
 interface PageOut {
@@ -126,7 +131,12 @@ function sampleColorFromRaster(raster: PageRaster | null, pageH: number, mbX: nu
   const ink = inkInBox(raster, pageH + mbY, [bx0, by0, bx1, by1]);
   const c = ink as unknown as { red?: number; green?: number; blue?: number } | null;
   if (c && typeof c.red === 'number') {
-    return `${hex2(c.red)}${hex2(c.green ?? 0)}${hex2(c.blue ?? 0)}`;
+    const r = c.red, g = c.green ?? 0, b = c.blue ?? 0;
+    // ข้อความสแกนสีเทาเข้ม/ดำ ให้ปัดเป็นสีดำคมชัดเพื่อความสวยงาม
+    if (Math.max(r, g, b) < 0.36 && Math.max(r, g, b) - Math.min(r, g, b) < 0.1) {
+      return '000000';
+    }
+    return `${hex2(r)}${hex2(g)}${hex2(b)}`;
   }
   return '000000';
 }
@@ -236,8 +246,13 @@ export async function pdfToDocxKeepLayout(input: Uint8Array, o: PdfToWordOptions
             italic: Boolean(r.italic),
             color,
             lineH,
+            scaleX: r.scaleX,
           });
-          maskBoxesByPage[p].push(candBox);
+          if (r.maskBoxes && r.maskBoxes.length > 0) {
+            maskBoxesByPage[p].push(...r.maskBoxes);
+          } else {
+            maskBoxesByPage[p].push(candBox);
+          }
         }
       } catch {
         // ข้ามหากสกัด fallback ไม่ได้
@@ -256,10 +271,18 @@ export async function pdfToDocxKeepLayout(input: Uint8Array, o: PdfToWordOptions
           if (!text) continue;
           const x = Math.max(0, r.x);
           const top = Math.max(0, r.top);
-          const size = Math.max(7, Math.min(72, r.size || 11));
-          const color = r.color || sampleColorFromRaster(raster, H, mb.x, mb.y, x, top, r.w, r.h);
-          const w = Math.min(Math.max(r.w * 1.12 + size * 0.5, size * 2), Math.max(20, W - x));
-          const lineH = Math.max(r.h, size * 1.25);
+          const size = Math.max(7, Math.min(72, r.size || 15));
+          const sampleBox = r.maskBoxes && r.maskBoxes.length > 0
+            ? {
+                x: Math.min(...r.maskBoxes.map(b => b.x)),
+                top: Math.min(...r.maskBoxes.map(b => b.top)),
+                w: Math.max(...r.maskBoxes.map(b => b.x + b.w)) - Math.min(...r.maskBoxes.map(b => b.x)),
+                h: Math.max(...r.maskBoxes.map(b => b.top + b.h)) - Math.min(...r.maskBoxes.map(b => b.top)),
+              }
+            : { x, top, w: r.w, h: r.h };
+          const color = r.color || sampleColorFromRaster(raster, H, mb.x, mb.y, sampleBox.x, sampleBox.top, sampleBox.w, sampleBox.h);
+          const w = Math.min(Math.max(r.w * 1.08 + size * 0.4, size * 2), Math.max(20, W - x));
+          const lineH = Math.max(r.h, size * 1.15);
           framesByPage[p].push({
             x,
             top,
@@ -272,8 +295,13 @@ export async function pdfToDocxKeepLayout(input: Uint8Array, o: PdfToWordOptions
             italic: Boolean(r.italic),
             color,
             lineH,
+            scaleX: r.scaleX,
           });
-          maskBoxesByPage[p].push({ x, top, w: r.w, h: r.h });
+          if (r.maskBoxes && r.maskBoxes.length > 0) {
+            maskBoxesByPage[p].push(...r.maskBoxes);
+          } else {
+            maskBoxesByPage[p].push({ x, top, w: r.w, h: r.h });
+          }
         }
       } catch {
         // ข้ามหาก OCR ไม่พร้อมใช้งาน
@@ -324,9 +352,12 @@ export async function pdfToDocxKeepLayout(input: Uint8Array, o: PdfToWordOptions
 
 function runProps(f: Frame): string {
   const sz = Math.max(10, Math.round(f.size * 2));
+  const wScale = typeof f.scaleX === 'number' && f.scaleX >= 60 && f.scaleX <= 125 && Math.round(f.scaleX) !== 100
+    ? `<w:w w:val="${Math.round(f.scaleX)}"/>`
+    : '';
   return `<w:rPr><w:rFonts w:ascii="${esc(f.font)}" w:hAnsi="${esc(f.font)}" w:cs="${esc(f.font)}" w:eastAsia="${esc(f.font)}"/>`
     + `${f.bold ? '<w:b/><w:bCs/>' : ''}${f.italic ? '<w:i/><w:iCs/>' : ''}`
-    + `<w:color w:val="${f.color}"/><w:sz w:val="${sz}"/><w:szCs w:val="${sz}"/><w:lang w:val="en-US" w:bidi="th-TH"/></w:rPr>`;
+    + `<w:color w:val="${f.color}"/>${wScale}<w:sz w:val="${sz}"/><w:szCs w:val="${sz}"/><w:lang w:val="th-TH" w:bidi="th-TH"/></w:rPr>`;
 }
 
 /**
@@ -363,11 +394,11 @@ function textBoxXml(f: Frame, docPrId: number, zOrder: number): string {
     + `<a:noFill/><a:ln><a:noFill/></a:ln>`
     + `</wps:spPr>`
     + `<wps:txbx><w:txbxContent>${txbxParagraph}</w:txbxContent></wps:txbx>`
-    + `<wps:bodyPr rot="0" vert="horz" wrap="square" lIns="0" tIns="0" rIns="0" bIns="0" anchor="t" anchorCtr="0"><a:spAutoFit/></wps:bodyPr>`
+    + `<wps:bodyPr rot="0" vert="horz" wrap="none" lIns="0" tIns="0" rIns="0" bIns="0" anchor="t" anchorCtr="0"><a:spAutoFit/></wps:bodyPr>`
     + `</wps:wsp></a:graphicData></a:graphic>`
     + `</wp:anchor></w:drawing></mc:Choice>`
     + `<mc:Fallback><w:pict>`
-    + `<v:rect id="TextBox_${docPrId}" style="position:absolute;margin-left:${f.x.toFixed(1)}pt;margin-top:${Math.max(0, f.top).toFixed(1)}pt;width:${f.w.toFixed(1)}pt;height:${f.h.toFixed(1)}pt;z-index:${100 + zOrder};mso-position-horizontal-relative:page;mso-position-vertical-relative:page" filled="f" stroked="f">`
+    + `<v:rect id="TextBox_${docPrId}" style="position:absolute;margin-left:${f.x.toFixed(1)}pt;margin-top:${Math.max(0, f.top).toFixed(1)}pt;width:${f.w.toFixed(1)}pt;height:${f.h.toFixed(1)}pt;z-index:${100 + zOrder};mso-position-horizontal-relative:page;mso-position-vertical-relative:page;mso-wrap-style:none" filled="f" stroked="f">`
     + `<v:textbox inset="0,0,0,0" style="mso-fit-shape-to-text:t"><w:txbxContent>${txbxParagraph}</w:txbxContent></v:textbox>`
     + `</v:rect></w:pict></mc:Fallback>`
     + `</mc:AlternateContent></w:r>`;

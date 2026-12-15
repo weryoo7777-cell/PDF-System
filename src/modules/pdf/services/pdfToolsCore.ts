@@ -5431,8 +5431,8 @@ export async function pdfToDocx(
         const ch = canvas.height;
         const scaleX = cw / Math.max(1, pageW);
         const scaleY = ch / Math.max(1, pageH);
-        const padX = Math.max(1, Math.round(scaleX * 0.8));
-        const padY = Math.max(1, Math.round(scaleY * 0.8));
+        const padX = Math.max(2, Math.round(scaleX * 1.3));
+        const padY = Math.max(2, Math.round(scaleY * 1.3));
 
         for (const box of boxes) {
           const rx0 = Math.max(0, Math.floor(box.x * scaleX) - padX);
@@ -5485,7 +5485,8 @@ export async function pdfToDocx(
       if (ocrInitFailed) return [];
       const doc = await getDoc(bytes);
       const page = await doc.getPage(pageIndex + 1);
-      const scale = 2;
+      // เรนเดอร์ความละเอียดสูง (~225-250 DPI, จำกัดไม่เกิน 2600px) เพื่อให้หัวอักษรและวรรณยุกต์ไทยคมชัด
+      const scale = Math.min(3.5, Math.max(2.4, 2600 / Math.max(1, pageW, pageH)));
       const vp = page.getViewport({ scale, rotation: 0 });
       const canvas = document.createElement('canvas');
       canvas.width = Math.max(1, Math.ceil(vp.width));
@@ -5496,14 +5497,24 @@ export async function pdfToDocx(
       ctx.fillRect(0, 0, canvas.width, canvas.height);
       await page.render({ canvasContext: ctx, viewport: vp }).promise;
 
-      // ข้ามหน้าขาวเปล่า
-      const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+      // ตรวจหน้าขาวเปล่า + ปรับคอนทราสต์ภาพสแกน (ลบพื้นเทาอ่อนและทำตัวอักษร/ตราประทับให้คมขึ้นก่อนส่ง OCR)
+      const frame = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      const imgData = frame.data;
       let dark = 0, sampled = 0;
       for (let i = 0; i < imgData.length; i += 4 * 16) {
         sampled++;
         if (0.299 * imgData[i] + 0.587 * imgData[i + 1] + 0.114 * imgData[i + 2] < 225) dark++;
       }
       if (sampled === 0 || dark / sampled < 0.001) return [];
+
+      for (let i = 0; i < imgData.length; i += 4) {
+        const lum = 0.299 * imgData[i] + 0.587 * imgData[i + 1] + 0.114 * imgData[i + 2];
+        const v = lum >= 218 ? 255 : Math.max(0, Math.min(255, Math.round(((lum - 42) / (218 - 42)) * 255)));
+        imgData[i] = v;
+        imgData[i + 1] = v;
+        imgData[i + 2] = v;
+      }
+      ctx.putImageData(frame, 0, 0);
 
       try {
         if (!ocrWorker) {
@@ -5521,37 +5532,270 @@ export async function pdfToDocx(
         }
 
         const recognizePromise = ocrWorker.recognize(canvas, {}, { blocks: true });
-        const timeoutPromise = new Promise<null>(res => setTimeout(() => res(null), 30000));
+        const timeoutPromise = new Promise<null>(res => setTimeout(() => res(null), 45000));
         const res: any = await Promise.race([recognizePromise, timeoutPromise]);
         if (!res?.data) return [];
 
         const sx = pageW / Math.max(1, canvas.width);
         const sy = pageH / Math.max(1, canvas.height);
-        const out: FallbackTextRun[] = [];
-        const rawLines: Array<{ text?: string; bbox?: { x0: number; y0: number; x1: number; y1: number }; confidence?: number }> = [];
+
+        interface OcrWord {
+          text: string;
+          x0: number;
+          y0: number;
+          x1: number;
+          y1: number;
+          w: number;
+          h: number;
+          conf: number;
+        }
+
+        // ดึงระดับคำ (word-level) เพื่อแยกคอลัมน์ซ้าย/ขวาได้แม่นยำ ไม่ให้ข้อความคนละคอลัมน์ถูกมัดรวมกัน
+        const words: OcrWord[] = [];
+        const collectWord = (wd: any) => {
+          const txt = String(wd?.text || '').replace(/\s+/g, ' ').trim();
+          const b = wd?.bbox;
+          if (!txt || !b || b.x1 <= b.x0 || b.y1 <= b.y0) return;
+          const x0 = Math.max(0, b.x0 * sx);
+          const y0 = Math.max(0, b.y0 * sy);
+          const x1 = Math.min(pageW, b.x1 * sx);
+          const y1 = Math.min(pageH, b.y1 * sy);
+          const w = x1 - x0;
+          const h = y1 - y0;
+          const conf = typeof wd.confidence === 'number' ? wd.confidence : 70;
+          // กรองเศษจุดรบกวนหรือภาพโลโก้/ครุฑที่ OCR อ่านผิด
+          if (h < 3.5 || w < 1.5 || h > Math.min(54, pageH * 0.085)) return;
+          if (h > 36 && txt.length <= 3 && conf < 75) return;
+          if (conf < 38 && txt.length <= 2 && /^[|_~`'".,;:\-\\/+*=<>^()[\]{}]+$/.test(txt)) return;
+          words.push({ text: txt, x0, y0, x1, y1, w, h, conf });
+        };
 
         if (Array.isArray(res.data.blocks)) {
           for (const block of res.data.blocks) {
             for (const para of block?.paragraphs || []) {
-              for (const line of para?.lines || []) rawLines.push(line);
+              for (const line of para?.lines || []) {
+                if (Array.isArray(line?.words) && line.words.length > 0) {
+                  for (const wd of line.words) collectWord(wd);
+                } else {
+                  collectWord(line);
+                }
+              }
             }
           }
         }
-        if (rawLines.length === 0 && Array.isArray(res.data.lines)) {
-          rawLines.push(...res.data.lines);
+        if (words.length === 0 && Array.isArray(res.data.words)) {
+          for (const wd of res.data.words) collectWord(wd);
+        }
+        if (words.length === 0 && Array.isArray(res.data.lines)) {
+          for (const ln of res.data.lines) collectWord(ln);
+        }
+        if (words.length === 0) return [];
+
+        // คำนวณความสูงกลางของคำทั้งหน้า
+        const sortedH = words.map(w => w.h).sort((a, b) => a - b);
+        const medianWordH = sortedH[Math.floor(sortedH.length / 2)] || 10;
+
+        // กรองคำขยะที่สูงผิดปกติเทียบกับขนาดตัวอักษรทั้งหน้า (เช่น ตราสัญลักษณ์ที่ถูกอ่านพลาด)
+        const cleanWords = words.filter(w => !(w.h > medianWordH * 2.8 && w.conf < 65 && w.text.length <= 4));
+        if (cleanWords.length === 0) return [];
+
+        // จัดกลุ่มคำให้อยู่ในบรรทัดแนวนอนเดียวกันด้วย vertical overlap / baseline proximity
+        cleanWords.sort((a, b) => (a.y0 + a.y1) / 2 - (b.y0 + b.y1) / 2 || a.x0 - b.x0);
+        const rows: OcrWord[][] = [];
+        for (const wd of cleanWords) {
+          let bestRow: OcrWord[] | null = null;
+          let bestDist = Infinity;
+          for (let i = rows.length - 1; i >= Math.max(0, rows.length - 6); i--) {
+            const r = rows[i];
+            const rY0 = r.reduce((s, k) => s + k.y0, 0) / r.length;
+            const rY1 = r.reduce((s, k) => s + k.y1, 0) / r.length;
+            const overlap = Math.min(wd.y1, rY1) - Math.max(wd.y0, rY0);
+            const minH = Math.min(wd.h, rY1 - rY0);
+            const baseDist = Math.abs(wd.y1 - rY1);
+            if (overlap >= minH * 0.35 || baseDist <= Math.max(4, medianWordH * 0.5)) {
+              if (baseDist < bestDist) {
+                bestDist = baseDist;
+                bestRow = r;
+              }
+            }
+          }
+          if (bestRow) bestRow.push(wd);
+          else rows.push([wd]);
         }
 
-        for (const ln of rawLines) {
-          const text = String(ln?.text || '').replace(/\s+/g, ' ').trim();
-          const b = ln?.bbox;
-          if (!text || !b || b.x1 <= b.x0 || b.y1 <= b.y0) continue;
-          if (typeof ln.confidence === 'number' && ln.confidence < 25 && text.length <= 2) continue;
-          const x = Math.max(0, b.x0 * sx);
-          const top = Math.max(0, b.y0 * sy);
-          const w = Math.max(8, (b.x1 - b.x0) * sx);
-          const h = Math.max(8, (b.y1 - b.y0) * sy);
-          const size = Math.max(7, Math.min(48, h * 0.78));
-          out.push({ x, top, w, h, text, font: 'TH Sarabun New', size });
+        // แยกคอลัมน์ภายในแต่ละบรรทัดเมื่อช่องว่างแนวนอนกว้างกว่า 1.45x ของความสูงตัวอักษร (แยกหัวจดหมายซ้าย/ขวา และคอลัมน์ตาราง)
+        interface OcrSegment {
+          words: OcrWord[];
+          text: string;
+          x0: number;
+          y0: number;
+          x1: number;
+          y1: number;
+          w: number;
+          h: number;
+          estSize: number;
+        }
+
+        const totalChars = cleanWords.reduce((s, w) => s + w.text.length, 0);
+        const thaiChars = cleanWords.reduce((s, w) => s + (w.text.match(/[\u0E00-\u0E7F]/g)?.length || 0), 0);
+        const isThaiDoc = totalChars > 0 && thaiChars / totalChars >= 0.2;
+        const defaultFont = isThaiDoc ? 'TH Sarabun New' : 'Arial';
+
+        const colSplitGap = Math.max(16, medianWordH * 1.45);
+        const thaiSpaceGap = Math.max(3.6, medianWordH * 0.38);
+        const latinSpaceGap = Math.max(1.6, medianWordH * 0.16);
+
+        const estimateSizeFromInk = (text: string, inkH: number): number => {
+          if (isThaiDoc) {
+            const hasUpperTone = /[\u0E48-\u0E4C]/.test(text);
+            const hasLowerVowel = /[\u0E38\u0E39\u0E0E\u0E0F]/.test(text);
+            const hasUpperVowelOrTall = /[\u0E31\u0E34-\u0E37\u0E47ปฝฟใไโA-Z0-9]/.test(text);
+            let factor = 0.45;
+            if (hasUpperTone && hasLowerVowel) factor = 0.78;
+            else if (hasUpperTone || hasLowerVowel) factor = 0.67;
+            else if (hasUpperVowelOrTall) factor = 0.56;
+            return Math.max(9, Math.min(40, inkH / factor));
+          }
+          const hasDesc = /[gjpqy]/.test(text);
+          const hasAsc = /[A-Z0-9bdfhklt]/.test(text);
+          const factor = hasDesc && hasAsc ? 0.9 : (hasAsc || hasDesc ? 0.72 : 0.54);
+          return Math.max(8, Math.min(40, inkH / factor));
+        };
+
+        const segments: OcrSegment[] = [];
+        for (const row of rows) {
+          row.sort((a, b) => a.x0 - b.x0);
+          const chunks: OcrWord[][] = [[row[0]]];
+          for (let i = 1; i < row.length; i++) {
+            const prev = chunks[chunks.length - 1][chunks[chunks.length - 1].length - 1];
+            const next = row[i];
+            const gap = next.x0 - prev.x1;
+            if (gap > colSplitGap) {
+              chunks.push([next]);
+            } else {
+              chunks[chunks.length - 1].push(next);
+            }
+          }
+
+          for (const chunk of chunks) {
+            // ตัดคำขยะลอยเดี่ยวที่ความมั่นใจต่ำมาก
+            const avgConf = chunk.reduce((s, w) => s + w.conf, 0) / chunk.length;
+            let text = chunk[0].text;
+            for (let i = 1; i < chunk.length; i++) {
+              const prev = chunk[i - 1];
+              const cur = chunk[i];
+              const gap = cur.x0 - prev.x1;
+              const prevThai = /[\u0E00-\u0E7F]$/.test(prev.text);
+              const curThai = /^[\u0E00-\u0E7F]/.test(cur.text);
+              const needSpace = prevThai && curThai ? gap >= thaiSpaceGap : gap >= latinSpaceGap;
+              text += (needSpace ? ' ' : '') + cur.text;
+            }
+            text = text.replace(/\s+/g, ' ').trim();
+            if (!text) continue;
+            if (text.length <= 2 && avgConf < 45 && !/[ก-ฮ0-9A-Za-z]/.test(text)) continue;
+
+            const x0 = Math.min(...chunk.map(w => w.x0));
+            const y0 = Math.min(...chunk.map(w => w.y0));
+            const x1 = Math.max(...chunk.map(w => w.x1));
+            const y1 = Math.max(...chunk.map(w => w.y1));
+            const w = Math.max(6, x1 - x0);
+            const h = Math.max(5, y1 - y0);
+            segments.push({ words: chunk, text, x0, y0, x1, y1, w, h, estSize: estimateSizeFromInk(text, h) });
+          }
+        }
+        if (segments.length === 0) return [];
+
+        // ปรับขนาดฟอนต์ให้สม่ำเสมอทั้งหน้า (Body Font Normalization) — แก้ปัญหาบรรทัดหนึ่ง 7pt อีกบรรทัด 26pt
+        const weightedSizes: number[] = [];
+        for (const seg of segments) {
+          if (seg.text.length < 3 || seg.h > medianWordH * 2.3) continue;
+          const weight = Math.min(20, Math.max(1, Math.round(seg.text.length / 4)));
+          for (let k = 0; k < weight; k++) weightedSizes.push(seg.estSize);
+        }
+        weightedSizes.sort((a, b) => a - b);
+        let bodySize = weightedSizes.length > 0
+          ? weightedSizes[Math.floor(weightedSizes.length / 2)]
+          : (isThaiDoc ? 15.5 : 11);
+
+        // ตรวจสอบร่วมกับระยะห่างระหว่างบรรทัด (line step) ในย่อหน้าเดียวกัน
+        const lineSteps: number[] = [];
+        const sortedSegs = [...segments].sort((a, b) => a.y1 - b.y1);
+        for (let i = 1; i < sortedSegs.length; i++) {
+          const prev = sortedSegs[i - 1];
+          const cur = sortedSegs[i];
+          const horizOverlap = Math.min(prev.x1, cur.x1) - Math.max(prev.x0, cur.x0);
+          const dy = cur.y1 - prev.y1;
+          if (horizOverlap > 40 && dy >= 10 && dy <= 32) {
+            lineSteps.push(dy);
+          }
+        }
+        if (lineSteps.length >= 3) {
+          lineSteps.sort((a, b) => a - b);
+          const medianStep = lineSteps[Math.floor(lineSteps.length / 2)];
+          const stepBasedSize = medianStep / (isThaiDoc ? 1.26 : 1.22);
+          if (stepBasedSize >= bodySize * 0.72 && stepBasedSize <= bodySize * 1.32) {
+            bodySize = bodySize * 0.65 + stepBasedSize * 0.35;
+          }
+        }
+        bodySize = Math.max(9.5, Math.min(22, Math.round(bodySize * 2) / 2));
+
+        // ประมาณความกว้างข้อความใน Word เพื่อปรับ scaleX (<w:w>) ไม่ให้ข้อความยาวล้นหรือชนคอลัมน์ถัดไป
+        const estimateWordWidthPt = (text: string, fontSize: number): number => {
+          let units = 0;
+          for (const ch of text) {
+            if (/[\u0E31\u0E34-\u0E3A\u0E47-\u0E4E]/.test(ch)) continue; // สระบน/ล่าง วรรณยุกต์ ไม่กินความกว้าง
+            if (ch === ' ') units += isThaiDoc ? 0.22 : 0.28;
+            else if (/[เใไโาำๆฯ]/.test(ch)) units += 0.31;
+            else if (/[ฌญฒณศษฬ]/.test(ch)) units += 0.50;
+            else if (/[\u0E00-\u0E7F]/.test(ch)) units += 0.405;
+            else if (/[A-Z0-9]/.test(ch)) units += isThaiDoc ? 0.43 : 0.58;
+            else if (/[a-z]/.test(ch)) units += isThaiDoc ? 0.34 : 0.48;
+            else units += 0.24;
+          }
+          return units * fontSize;
+        };
+
+        const out: FallbackTextRun[] = [];
+        for (const seg of segments) {
+          // สแน็ปขนาดฟอนต์เข้าหา bodySize หากอยู่ในช่วง ±30% เพื่อความเป็นระเบียบเหมือนต้นฉบับ
+          let finalSize = bodySize;
+          if (seg.estSize > bodySize * 1.32) {
+            finalSize = Math.min(bodySize * 1.65, Math.round(seg.estSize * 2) / 2);
+          } else if (seg.estSize < bodySize * 0.70) {
+            finalSize = Math.max(9, Math.round(seg.estSize * 2) / 2);
+          }
+
+          let scaleX: number | undefined;
+          if (seg.text.length >= 6) {
+            const estW = estimateWordWidthPt(seg.text, finalSize);
+            if (estW > seg.w * 1.04) {
+              const ratio = seg.w / estW;
+              if (ratio >= 0.80) {
+                scaleX = Math.max(82, Math.round(ratio * 100));
+              } else {
+                finalSize = Math.max(9, Math.round(finalSize * Math.max(0.76, ratio / 0.86) * 2) / 2);
+                scaleX = 86;
+              }
+            }
+          }
+
+          // คำนวณ baseline จริงเพื่อให้ทุกบรรทัด (ทั้งที่มีและไม่มีวรรณยุกต์บน) วางตรงระดับเส้นบรรทัดต้นฉบับ
+          const hasDescender = /[\u0E38\u0E39\u0E0E\u0E0Fgjpqy]/.test(seg.text);
+          const baselineY = seg.y1 - finalSize * (hasDescender ? 0.14 : 0.02);
+          const top = Math.max(0, baselineY - finalSize * (isThaiDoc ? 0.86 : 0.88));
+          const maskBoxes: MaskBox[] = seg.words.map(wd => ({ x: wd.x0, top: wd.y0, w: wd.w, h: wd.h }));
+
+          out.push({
+            x: seg.x0,
+            top,
+            w: seg.w,
+            h: Math.max(seg.h, finalSize * 1.15),
+            text: seg.text,
+            font: defaultFont,
+            size: finalSize,
+            scaleX,
+            maskBoxes,
+          });
         }
         return out;
       } catch {
