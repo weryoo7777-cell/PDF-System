@@ -651,13 +651,98 @@ function cropCleanCanvas(
 }
 
 /**
+ * ตรวจสอบว่าหน้า PDF นี้มีเฉพาะข้อความล่องหน (renderMode === 3 / 7) จากเลเยอร์ OCR เก่าของเครื่องสแกนหรือไม่
+ * เพราะไฟล์สแกนจากเครื่องถ่ายเอกสารมักฝังเลเยอร์ 3 Tr ที่อ่านตารางเพี้ยน (เช่น "แพทรแทร", "IE Ee Te")
+ * ซึ่งถ้าข้ามเลเยอร์เสียนี้แล้วไปรัน Deskew + Column-Strip OCR ของเราจะได้ข้อมูลที่ถูกต้องกว่ามาก
+ */
+async function detectPageTextVisibility(
+  page: any,
+  pdfjsInstance: any,
+  tc: any
+): Promise<{ visibleOps: number; invisibleOps: number; isInvisibleOcrLayer: boolean }> {
+  let visibleOps = 0;
+  let invisibleOps = 0;
+  try {
+    const OPS = pdfjsInstance?.OPS;
+    const opList = await page.getOperatorList();
+    if (OPS && opList?.fnArray && opList?.argsArray) {
+      let renderMode = 0;
+      const modeStack: number[] = [];
+      const showOps = new Set([
+        OPS.showText,
+        OPS.showSpacedText,
+        OPS.nextLineShowText,
+        OPS.nextLineSetSpacingShowText,
+      ].filter(v => typeof v === 'number'));
+
+      const imgOps = new Set([
+        OPS.paintImageXObject,
+        OPS.paintJpegXObject,
+        OPS.paintInlineImageXObject,
+        OPS.paintImageMaskXObject,
+      ].filter(v => typeof v === 'number'));
+      let lastTextOpIdx = -1;
+      let lastImgOpIdx = -1;
+      let imgOpCount = 0;
+
+      for (let i = 0; i < opList.fnArray.length; i++) {
+        const fn = opList.fnArray[i];
+        if (fn === OPS.save) {
+          modeStack.push(renderMode);
+        } else if (fn === OPS.restore) {
+          renderMode = modeStack.length > 0 ? modeStack.pop()! : 0;
+        } else if (fn === OPS.setTextRenderingMode) {
+          const arg = opList.argsArray[i];
+          renderMode = Array.isArray(arg) ? Number(arg[0] ?? 0) : Number(arg ?? 0);
+        } else if (showOps.has(fn)) {
+          lastTextOpIdx = i;
+          if (renderMode === 3 || renderMode === 7) invisibleOps++;
+          else visibleOps++;
+        } else if (imgOps.has(fn)) {
+          lastImgOpIdx = i;
+          imgOpCount++;
+        }
+      }
+      // หากข้อความทั้งหมดถูกวาดไว้ "ใต้ภาพสแกน" (ไม่มีข้อความใดวาดทับบนภาพเลย และมีภาพใหญ่ทับอยู่ด้านบน)
+      if (visibleOps > 0 && imgOpCount === 1 && lastTextOpIdx >= 0 && lastTextOpIdx < lastImgOpIdx) {
+        invisibleOps += visibleOps;
+        visibleOps = 0;
+      }
+    }
+  } catch {
+    // fallback to font style heuristic below
+  }
+
+  // เช็กเสริม: ฟอนต์ GlyphLessFont ที่เครื่องสแกนใช้สร้างเลเยอร์ OCR ซ่อนตัว
+  const styles = (tc?.styles || {}) as Record<string, { fontFamily?: string }>;
+  const items = (tc?.items || []) as any[];
+  let glyphLessCount = 0;
+  let nonEmptyItems = 0;
+  for (const it of items) {
+    if (!it || typeof it.str !== 'string' || !it.str.trim()) continue;
+    nonEmptyItems++;
+    const fk = String(it.fontName || '');
+    const ff = String(styles[fk]?.fontFamily || '');
+    if (/glyphless/i.test(fk) || /glyphless/i.test(ff)) glyphLessCount++;
+  }
+
+  const isInvisibleOcrLayer =
+    (invisibleOps > 0 && visibleOps === 0) ||
+    (invisibleOps > 10 && invisibleOps >= visibleOps * 4) ||
+    (nonEmptyItems > 0 && glyphLessCount / nonEmptyItems >= 0.7);
+
+  return { visibleOps, invisibleOps, isInvisibleOcrLayer };
+}
+
+/**
  * อ่านตารางแบบมีเส้นกริดด้วย OCR โดย "ตัดเส้นตารางสีดำออกทั้งหมด" และส่ง OCR แยกทีละคอลัมน์ (Column-Strip PSM 6)
- * ช่วยแก้ปัญหา Tesseract อ่านเส้นตารางเป็นอักษรขยะ (แพทรแทร/แกรรพ) และได้ความแม่นยำสูงขึ้นมาก
+ * พร้อมเลือกเอนจินให้เหมาะกับประเภทคอลัมน์ (eng+ตัวเลข สำหรับลำดับ/วันที่/เลขที่/จำนวนเงิน และ tha+eng สำหรับชื่อรายการ)
  */
 async function ocrBorderedTable(
   cleanPageCanvas: HTMLCanvasElement,
   grid: DetectedGrid,
-  ocrWorker: any,
+  thaEngWorker: any,
+  engWorker: any | null,
   onProgress?: (msg: string) => void,
   pageLabel = ''
 ): Promise<{
@@ -671,18 +756,58 @@ async function ocrBorderedTable(
   const cw = cleanPageCanvas.width;
   const numRows = grid.hLinesPx.length - 1;
   const numCols = grid.vLinesPx.length - 1;
-  const insetX = Math.max(3, Math.round(cw * 0.0022));
-  const insetY = Math.max(3, Math.round(cleanPageCanvas.height * 0.0018));
+  const insetX = Math.max(4, Math.round(cw * 0.0028));
+  const insetY = Math.max(4, Math.round(cleanPageCanvas.height * 0.0022));
 
-  const runOcrWithPsm = async (canvas: HTMLCanvasElement, psm: '6' | '7'): Promise<TextToken[]> => {
+  const runOcrWith = async (
+    worker: any,
+    canvas: HTMLCanvasElement,
+    psm: '6' | '7',
+    whitelist = ''
+  ): Promise<TextToken[]> => {
     try {
-      await ocrWorker.setParameters({ tessedit_pageseg_mode: psm });
+      await worker.setParameters({
+        tessedit_pageseg_mode: psm,
+        tessedit_char_whitelist: whitelist,
+      });
     } catch { /* ignore */ }
     const res: any = await Promise.race([
-      ocrWorker.recognize(canvas, {}, { blocks: true }),
+      worker.recognize(canvas, {}, { blocks: true }),
       new Promise<null>(resolve => setTimeout(() => resolve(null), 35000)),
     ]);
     return extractWordsFromTesseract(res);
+  };
+
+  /** ลบเส้นกรอบตกค้าง 1-3px ที่อาจติดอยู่ชิดขอบภาพที่ครอป */
+  const scrubBorderArtifacts = (ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number) => {
+    if (w < 8 || h < 8) return;
+    const img = ctx.getImageData(x, y, w, h);
+    const d = img.data;
+    // แนวนอนบน/ล่าง 3px
+    for (const py of [0, 1, 2, h - 3, h - 2, h - 1]) {
+      if (py < 0 || py >= h) continue;
+      let dark = 0;
+      for (let px = 0; px < w; px++) if (d[(py * w + px) * 4] < 160) dark++;
+      if (dark / w >= 0.72) {
+        for (let px = 0; px < w; px++) {
+          const i = (py * w + px) * 4;
+          d[i] = 255; d[i + 1] = 255; d[i + 2] = 255;
+        }
+      }
+    }
+    // แนวตั้งซ้าย/ขวา 3px
+    for (const px of [0, 1, 2, w - 3, w - 2, w - 1]) {
+      if (px < 0 || px >= w) continue;
+      let dark = 0;
+      for (let py = 0; py < h; py++) if (d[(py * w + px) * 4] < 160) dark++;
+      if (dark / h >= 0.72) {
+        for (let py = 0; py < h; py++) {
+          const i = (py * w + px) * 4;
+          d[i] = 255; d[i + 1] = 255; d[i + 2] = 255;
+        }
+      }
+    }
+    ctx.putImageData(img, x, y);
   };
 
   // 1) อ่านหัวเอกสารเหนือเส้นขอบบนของตาราง (ตัดขอบซ้าย/ขวา 2.5% กันเงารูเจาะกระดาษ)
@@ -691,7 +816,7 @@ async function ocrBorderedTable(
     const edgeTrim = Math.round(cw * 0.025);
     const hdrCrop = cropCleanCanvas(cleanPageCanvas, edgeTrim, 4, cw - edgeTrim, grid.hLinesPx[0] - 4, 24, 1);
     if (hdrCrop.hasInk) {
-      const hdrTokens = await runOcrWithPsm(hdrCrop.canvas, '6');
+      const hdrTokens = await runOcrWith(thaEngWorker, hdrCrop.canvas, '6', '');
       for (const ln of groupTokensIntoTextLines(hdrTokens)) {
         const cleaned = normalizeCellText(ln);
         if (cleaned) docHeaders.push(cleaned);
@@ -699,7 +824,7 @@ async function ocrBorderedTable(
     }
   }
 
-  // 2) เตรียมโครงสร้างหัวตาราง (1 ชั้น หรือ 2 ชั้นแบบผสานเซลล์ เช่น ใบกำกับภาษี → ว.ด.ป / เล่มที่/เลขที่)
+  // 2) อ่านหัวตาราง (1 ชั้น หรือ 2 ชั้นแบบผสานเซลล์ เช่น ใบกำกับภาษี → ว.ด.ป / เล่มที่/เลขที่) ด้วย tha+eng เสมอ
   const hasTwoRowHeader = grid.subHeaderDividers.length > 0 && grid.subHeaderYPx !== null;
   const tableHeaders: string[][] = hasTwoRowHeader
     ? [new Array<string>(numCols).fill(''), new Array<string>(numCols).fill('')]
@@ -722,7 +847,7 @@ async function ocrBorderedTable(
           1.2
         );
         if (topCrop.hasInk) {
-          const tks = await runOcrWithPsm(topCrop.canvas, '7');
+          const tks = await runOcrWith(thaEngWorker, topCrop.canvas, '7', '');
           tableHeaders[0][cLeft] = normalizeCellText(joinTokensClean(tks));
         }
         for (const subC of [cLeft, cRight]) {
@@ -736,7 +861,7 @@ async function ocrBorderedTable(
             1.2
           );
           if (subCrop.hasInk) {
-            const tks = await runOcrWithPsm(subCrop.canvas, '7');
+            const tks = await runOcrWith(thaEngWorker, subCrop.canvas, '7', '');
             tableHeaders[1][subC] = normalizeCellText(joinTokensClean(tks));
           }
         }
@@ -757,29 +882,70 @@ async function ocrBorderedTable(
         1.15
       );
       if (colHdrCrop.hasInk) {
-        const tks = await runOcrWithPsm(colHdrCrop.canvas, '6');
+        const tks = await runOcrWith(thaEngWorker, colHdrCrop.canvas, '6', '');
         const lines = groupTokensIntoTextLines(tks).map(normalizeCellText).filter(Boolean);
         tableHeaders[0][c] = lines.join('\n');
       }
       headerMerges.push({ r0: 0, c0: c, r1: 1, c1: c });
     }
+  } else {
+    // หัวตาราง 1 ชั้น: อ่านแถวที่ 0 ก่อนเพื่อให้รู้ประเภทของแต่ละคอลัมน์
+    for (let c = 0; c < numCols; c++) {
+      const colHdrCrop = cropCleanCanvas(
+        cleanPageCanvas,
+        grid.vLinesPx[c] + insetX,
+        grid.hLinesPx[0] + insetY,
+        grid.vLinesPx[c + 1] - insetX,
+        grid.hLinesPx[1] - insetY,
+        18,
+        1.15
+      );
+      if (colHdrCrop.hasInk) {
+        const tks = await runOcrWith(thaEngWorker, colHdrCrop.canvas, '6', '');
+        const lines = groupTokensIntoTextLines(tks).map(normalizeCellText).filter(Boolean);
+        tableHeaders[0][c] = lines.join('\n');
+      }
+    }
   }
 
-  // 3) อ่านข้อมูลตารางแบบแยกทีละคอลัมน์ (Column-Strip OCR) โดยเว้นช่องสีขาวสะอาดระหว่างแถว — ไม่มีเส้นดำกวน!
-  const startGridRow = hasTwoRowHeader ? 1 : 0;
-  const gridBodyCount = numRows - startGridRow;
+  // วิเคราะห์ประเภทแต่ละคอลัมน์จากชื่อหัวตารางเพื่อเลือก OCR worker + whitelist ที่แม่นยำที่สุด
+  const colHeadersJoined = Array.from({ length: numCols }, (_, c) =>
+    tableHeaders.map(hr => hr[c] || '').join(' ').trim()
+  );
+
+  const pickColumnOcrSpec = (c: number): { worker: any; whitelist: string } => {
+    if (!engWorker) return { worker: thaEngWorker, whitelist: '' };
+    const hdr = colHeadersJoined[c];
+    if (c === 0 && /ลำดับ|ที่|no\.?/i.test(hdr)) {
+      return { worker: engWorker, whitelist: '0123456789' };
+    }
+    if (/ว\.ด\.ป|date/i.test(hdr)) {
+      return { worker: engWorker, whitelist: '0123456789/-.' };
+    }
+    if (/มูลค่า|จำนวนเงิน|ภาษี|ยอด|ราคา|บาท|เดบิต|เครดิต|amount|vat|tax|total|balance/i.test(hdr)) {
+      return { worker: engWorker, whitelist: '0123456789,.-' };
+    }
+    if (/เล่มที่|เลขที่|invoice|doc\s*no|ref/i.test(hdr)) {
+      return { worker: engWorker, whitelist: 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-/.()' };
+    }
+    return { worker: thaEngWorker, whitelist: '' };
+  };
+
+  // 3) อ่านข้อมูลตารางทุกแถว (เริ่มจากแถวที่ 1 เป็นต้นไป เพราะแถว 0 คือหัวตาราง) แบบแยกทีละคอลัมน์ (Column-Strip OCR)
+  const startGridRow = 1;
+  const gridBodyCount = Math.max(0, numRows - startGridRow);
   const cellTexts: string[][] = Array.from({ length: gridBodyCount }, () => new Array<string>(numCols).fill(''));
   const padX = 24;
   const padY = 20;
-  const rowGap = 18;
+  const rowGap = 20;
 
   for (let c = 0; c < numCols; c++) {
     onProgress?.(`กำลังอ่านคอลัมน์ ${c + 1}/${numCols} ${pageLabel}…`);
     const colX0 = Math.floor(grid.vLinesPx[c] + insetX);
     const colX1 = Math.ceil(grid.vLinesPx[c + 1] - insetX);
     const colW = Math.max(8, colX1 - colX0);
+    const { worker: colWorker, whitelist } = pickColumnOcrSpec(c);
 
-    // ประกอบภาพแถบคอลัมน์ (วางแต่ละเซลล์ของคอลัมน์นี้ลงบนพื้นขาวล้วนพร้อมช่องว่างระหว่างแถว 18px)
     const slots: Array<{ gridRow: number; sy0: number; sy1: number; dstY0: number; dstY1: number; hasInk: boolean }> = [];
     let totalH = padY;
     for (let r = startGridRow; r < numRows; r++) {
@@ -801,19 +967,18 @@ async function ocrBorderedTable(
     for (const sl of slots) {
       const sh = sl.sy1 - sl.sy0;
       sCtx.drawImage(cleanPageCanvas, colX0, sl.sy0, colW, sh, padX, sl.dstY0, colW, sh);
-      // ตรวจว่ามีหมึกในเซลล์นี้หรือไม่
+      scrubBorderArtifacts(sCtx, padX, sl.dstY0, colW, sh);
       const d = sCtx.getImageData(padX, sl.dstY0, colW, sh).data;
       let dark = 0, tot = 0;
       for (let i = 0; i < d.length; i += 4 * 4) {
         tot++;
         if (d[i] < 190) dark++;
       }
-      sl.hasInk = tot > 0 && dark / tot >= 0.005;
+      sl.hasInk = tot > 0 && dark / tot >= 0.004;
     }
 
-    const colTokens = await runOcrWithPsm(strip, '6');
+    const colTokens = await runOcrWith(colWorker, strip, '6', whitelist);
 
-    // จับคู่ token ที่ได้กลับไปยังแถวของมันอย่างแม่นยำตามพิกัด slot
     const buckets: TextToken[][] = Array.from({ length: gridBodyCount }, () => []);
     for (const tk of colTokens) {
       const cy = (tk.y0 + tk.y1) / 2;
@@ -828,38 +993,54 @@ async function ocrBorderedTable(
 
     for (let si = 0; si < slots.length; si++) {
       let text = normalizeCellText(joinTokensClean(buckets[si]));
-      // ถ้าเซลล์มีหมึกชัดแต่หลุดจาก Column-Strip → ซ่อมด้วย OCR เฉพาะเซลล์นั้น (PSM 7)
       if (!text && slots[si].hasInk) {
         const sl = slots[si];
-        const cellCrop = cropCleanCanvas(cleanPageCanvas, colX0, sl.sy0, colX1, sl.sy1, 20, colW < 90 ? 1.5 : 1.15);
-        const retryTokens = await runOcrWithPsm(cellCrop.canvas, '7');
+        const cellCrop = cropCleanCanvas(cleanPageCanvas, colX0, sl.sy0, colX1, sl.sy1, 20, colW < 100 ? 1.5 : 1.15);
+        const retryTokens = await runOcrWith(colWorker, cellCrop.canvas, '7', whitelist);
         text = normalizeCellText(joinTokensClean(retryTokens));
       }
       cellTexts[si][c] = text;
     }
   }
 
-  // แยกแถวหัวตาราง (กรณี 1 ชั้น) และแถวข้อมูล
-  let bodyRows: string[][];
-  if (hasTwoRowHeader) {
-    bodyRows = cellTexts.filter(r => r.some(c => c.length > 0));
-  } else {
-    if (cellTexts.length > 0) {
-      tableHeaders[0] = cellTexts[0];
-      bodyRows = cellTexts.slice(1).filter(r => r.some(c => c.length > 0));
-    } else {
-      bodyRows = [];
-    }
-  }
-
-  // ตรวจแถวรวมที่บรรทัดสุดท้าย (เช่น แถว "รวม" หน้าสุดท้ายของรายงานภาษีซื้อ)
+  // ตรวจแถวสุดท้ายกรณีเป็นแถว "รวม" ที่ผสานเซลล์ด้านซ้าย (เช่น ช่องลำดับว่างแต่มีตัวเลขในคอลัมน์เงิน)
+  let bodyRows = cellTexts.filter(r => r.some(c => c.length > 0));
   let hasExplicitTotalRow = false;
   let totalLabel = 'รวม';
-  if (bodyRows.length > 0 && isTotalRowText(bodyRows[bodyRows.length - 1])) {
-    hasExplicitTotalRow = true;
-    const foundLabel = bodyRows[bodyRows.length - 1].find(c => /รวม|total/i.test(c));
-    if (foundLabel) totalLabel = foundLabel.trim();
-    bodyRows = bodyRows.slice(0, -1);
+
+  if (bodyRows.length > 0) {
+    const lastRow = bodyRows[bodyRows.length - 1];
+    const lastGridRowIdx = numRows - 1;
+    const looksLikeMergedTotal =
+      isTotalRowText(lastRow) ||
+      (!lastRow[0] && lastRow.slice(-2).some(v => parseExcelNumber(v).isDecimal));
+
+    if (looksLikeMergedTotal && !isTotalRowText(lastRow) && numCols >= 4) {
+      // ลองอ่านช่วงซ้ายของแถวสุดท้ายด้วย tha+eng เพื่อยืนยันคำว่า "รวม"
+      const leftSpanCrop = cropCleanCanvas(
+        cleanPageCanvas,
+        grid.vLinesPx[0] + insetX,
+        grid.hLinesPx[lastGridRowIdx] + insetY,
+        grid.vLinesPx[numCols - 2] - insetX,
+        grid.hLinesPx[lastGridRowIdx + 1] - insetY,
+        18,
+        1.15
+      );
+      if (leftSpanCrop.hasInk) {
+        const tks = await runOcrWith(thaEngWorker, leftSpanCrop.canvas, '7', '');
+        const labelTxt = normalizeCellText(joinTokensClean(tks));
+        if (/รวม|total/i.test(labelTxt)) {
+          hasExplicitTotalRow = true;
+          totalLabel = labelTxt;
+          bodyRows = bodyRows.slice(0, -1);
+        }
+      }
+    } else if (isTotalRowText(lastRow)) {
+      hasExplicitTotalRow = true;
+      const foundLabel = lastRow.find(c => /รวม|total/i.test(c));
+      if (foundLabel) totalLabel = foundLabel.trim();
+      bodyRows = bodyRows.slice(0, -1);
+    }
   }
 
   polishExtractedColumns(tableHeaders, bodyRows);
@@ -1432,29 +1613,43 @@ export async function convertPdfToExcel(
   const pageCount = doc.numPages as number;
 
   let ocrWorker: any = null;
+  let engWorker: any = null;
   let ocrFailed = false;
   let usedDigital = false;
   let usedOcr = false;
   let gridDetectedPages = 0;
 
-  const ensureOcrWorker = async () => {
-    if (ocrWorker || ocrFailed) return ocrWorker;
+  const ensureOcrWorkers = async () => {
+    if ((ocrWorker && engWorker) || ocrFailed) return { thaEng: ocrWorker, eng: engWorker };
     try {
       const tesseractMod: any = await import('tesseract.js');
       const createWorker = tesseractMod.createWorker || tesseractMod.default?.createWorker;
       if (!createWorker) {
         ocrFailed = true;
-        return null;
+        return { thaEng: null, eng: null };
       }
-      ocrWorker = await createWorker('tha+eng', 1, {
-        workerPath: '/tesseract/worker.min.js',
-        corePath: '/tesseract/',
-        errorHandler: () => { /* suppress */ },
-      });
-      return ocrWorker;
+      if (!ocrWorker) {
+        ocrWorker = await createWorker('tha+eng', 1, {
+          workerPath: '/tesseract/worker.min.js',
+          corePath: '/tesseract/',
+          errorHandler: () => { /* suppress */ },
+        });
+      }
+      if (!engWorker) {
+        try {
+          engWorker = await createWorker('eng', 1, {
+            workerPath: '/tesseract/worker.min.js',
+            corePath: '/tesseract/',
+            errorHandler: () => { /* suppress */ },
+          });
+        } catch {
+          engWorker = null;
+        }
+      }
+      return { thaEng: ocrWorker, eng: engWorker };
     } catch {
       ocrFailed = true;
-      return null;
+      return { thaEng: null, eng: null };
     }
   };
 
@@ -1477,22 +1672,25 @@ export async function convertPdfToExcel(
       const pageW = vp1.width;
       const pageH = vp1.height;
 
-      // 1) ตรวจข้อความดิจิทัลก่อน
+      // 1) ตรวจข้อความดิจิทัลจริง (แยกเลเยอร์ OCR ซ่อนตัว renderMode === 3 ที่เครื่องสแกนฝังมาเพี้ยนๆ ออก!)
       const tc = await page.getTextContent();
+      const visibility = await detectPageTextVisibility(page, pdfjsInstance, tc);
       const digitalTokens: TextToken[] = [];
-      for (const it of (tc.items || []) as any[]) {
-        if (!it || typeof it.str !== 'string' || !it.str.trim()) continue;
-        const m = Array.isArray(it.transform) && it.transform.length === 6 ? it.transform : [1, 0, 0, 1, 0, 0];
-        const tx = pdfjsInstance?.Util?.transform ? pdfjsInstance.Util.transform(vp1.transform, m) : mulTransform(vp1.transform, m);
-        const size = Math.max(5, Math.min(72, Math.hypot(tx[2], tx[3]) || Math.hypot(tx[0], tx[1]) || it.height || 10));
-        const x0 = Math.max(0, tx[4]);
-        const y1 = tx[5];
-        const y0 = Math.max(0, y1 - size * 0.9);
-        const w = Math.max(size * 0.4, typeof it.width === 'number' && it.width > 0 ? it.width : it.str.length * size * 0.45);
-        digitalTokens.push({ text: it.str.trim(), x0, y0, x1: x0 + w, y1, size });
+      if (!visibility.isInvisibleOcrLayer) {
+        for (const it of (tc.items || []) as any[]) {
+          if (!it || typeof it.str !== 'string' || !it.str.trim()) continue;
+          const m = Array.isArray(it.transform) && it.transform.length === 6 ? it.transform : [1, 0, 0, 1, 0, 0];
+          const tx = pdfjsInstance?.Util?.transform ? pdfjsInstance.Util.transform(vp1.transform, m) : mulTransform(vp1.transform, m);
+          const size = Math.max(5, Math.min(72, Math.hypot(tx[2], tx[3]) || Math.hypot(tx[0], tx[1]) || it.height || 10));
+          const x0 = Math.max(0, tx[4]);
+          const y1 = tx[5];
+          const y0 = Math.max(0, y1 - size * 0.9);
+          const w = Math.max(size * 0.4, typeof it.width === 'number' && it.width > 0 ? it.width : it.str.length * size * 0.45);
+          digitalTokens.push({ text: it.str.trim(), x0, y0, x1: x0 + w, y1, size });
+        }
       }
 
-      const isDigitalPage = digitalTokens.length >= 6;
+      const isDigitalPage = !visibility.isInvisibleOcrLayer && digitalTokens.length >= 6;
 
       // 2) เรนเดอร์หน้าเป็นภาพความละเอียดสูง + ปรับตรง (Auto-Deskew สำหรับหน้าสแกน) + หาเส้นกริดตาราง
       const renderScale = isDigitalPage
@@ -1530,34 +1728,57 @@ export async function convertPdfToExcel(
         if (grid) gridDetectedPages++;
       }
 
-      if (isDigitalPage) {
+      // ตรวจเพิ่มกรณีไฟล์สแกนที่ฝังเลเยอร์ OCR ซ่อนไว้ใต้ภาพ (renderMode 0 แต่ข้อความในตารางหายเกือบหมด/มีแต่ขยะ)
+      let useDigitalPath = isDigitalPage;
+      if (useDigitalPath && grid && grid.hLines.length >= 5 && grid.vLines.length >= 4) {
+        const probe = reconstructTableFromGrid(digitalTokens, grid);
+        const totalDataCells = Math.max(1, (grid.hLines.length - 2) * (grid.vLines.length - 1));
+        const filledCells = probe.dataRows.reduce((s, r) => s + r.filter(c => c.trim().length > 0).length, 0);
+        if (filledCells / totalDataCells < 0.35) {
+          // เลเยอร์ข้อความเดิมใน PDF อ่านตารางไม่ครบ (มักเป็น OCR เก่าจากเครื่องสแกนที่ซ่อนไว้ใต้ภาพ) → ปรับตรง + รัน OCR ตารางใหม่
+          useDigitalPath = false;
+          if (rawCtx) {
+            const rawImg = rawCtx.getImageData(0, 0, rawCanvas.width, rawCanvas.height);
+            const skewDeg = estimateSkewAngle(rawImg.data, rawCanvas.width, rawCanvas.height);
+            workCanvas = deskewCanvasIfNeeded(rawCanvas, skewDeg);
+            const wCtx = workCanvas.getContext('2d', { willReadFrequently: true })!;
+            const wImg = wCtx.getImageData(0, 0, workCanvas.width, workCanvas.height);
+            whitenPaperInPlace(wImg);
+            wCtx.putImageData(wImg, 0, 0);
+            grid = detectTableGrid(wImg.data, workCanvas.width, workCanvas.height, pageW, pageH) || grid;
+          }
+        }
+      }
+
+      if (useDigitalPath) {
         usedDigital = true;
         const extracted = grid
           ? reconstructTableFromGrid(digitalTokens, grid)
           : { ...reconstructBorderlessTable(digitalTokens, pageW), headerMerges: [] };
         pageSheets.push({ name: `หน้า ${p}`, ...extracted });
       } else {
-        // หน้าสแกน → รัน OCR
-        const worker = await ensureOcrWorker();
-        if (worker && grid) {
+        // หน้าสแกน (หรือไฟล์สแกนที่มีเลเยอร์ OCR ซ่อนตัว renderMode === 3 ที่เพี้ยน) → รัน OCR ตารางใหม่
+        const { thaEng, eng } = await ensureOcrWorkers();
+        if (thaEng && grid) {
           // เส้นกริดครบ: อ่านแบบตัดเส้นตารางออก + แยกทีละคอลัมน์ (Column-Strip OCR) → แม่นยำและไม่มีอักษรขยะจากเส้นตาราง!
           usedOcr = true;
           const extracted = await ocrBorderedTable(
             workCanvas,
             grid,
-            worker,
+            thaEng,
+            eng,
             onProgress,
             `(หน้า ${p}/${pageCount})`
           );
           pageSheets.push({ name: `หน้า ${p}`, ...extracted });
-        } else if (worker) {
+        } else if (thaEng) {
           // หน้าสแกนแบบไม่มีเส้นตาราง
           onProgress?.(`กำลังอ่านข้อความ OCR หน้า ${p}/${pageCount}…`);
           try {
-            await worker.setParameters({ tessedit_pageseg_mode: '6' });
+            await thaEng.setParameters({ tessedit_pageseg_mode: '6', tessedit_char_whitelist: '' });
           } catch { /* ignore */ }
           const res: any = await Promise.race([
-            worker.recognize(workCanvas, {}, { blocks: true }),
+            thaEng.recognize(workCanvas, {}, { blocks: true }),
             new Promise<null>(resolve => setTimeout(() => resolve(null), 45000)),
           ]);
           const sx = pageW / workCanvas.width;
@@ -1592,6 +1813,9 @@ export async function convertPdfToExcel(
   } finally {
     if (ocrWorker) {
       try { await ocrWorker.terminate(); } catch { /* ignore */ }
+    }
+    if (engWorker) {
+      try { await engWorker.terminate(); } catch { /* ignore */ }
     }
     try { doc.destroy(); } catch { /* ignore */ }
   }
