@@ -1477,6 +1477,7 @@ export default function PdfTools() {
   } | null>(null);
   const [scanContrastLevel, setScanContrastLevel] = useState<'high' | 'bw' | 'normal'>('high');
   const [pdfToWordLayout, setPdfToWordLayout] = useState<'reflow' | 'exact'>('exact');
+  const [pdfToWordProgress, setPdfToWordProgress] = useState<string>('');
   const [retouchBrushSize, setRetouchBrushSize] = useState(40);
   const [singleImagePreviewUrl, setSingleImagePreviewUrl] = useState<string>('');
 
@@ -3131,7 +3132,8 @@ export default function PdfTools() {
         const bytes = await scanEnhancePdf(files[0], pdfjs, scanContrastLevel);
         handleProcessSuccess(new Blob([bytes as any], { type: 'application/pdf' }), `scanned_${files[0].name.replace(/\.[^/.]+$/, '')}.pdf`, 'ปรับภาพถ่ายเป็นเอกสารสแกน');
       } else if (activeTool === 'pdf_to_word') {
-        const docxBlob = await pdfToDocx(files[0], pdfjs, pdfToWordLayout);
+        setPdfToWordProgress('กำลังเตรียมแปลงไฟล์ PDF เป็น Word…');
+        const docxBlob = await pdfToDocx(files[0], pdfjs, pdfToWordLayout, (msg) => setPdfToWordProgress(msg));
         handleProcessSuccess(docxBlob, `${files[0].name.replace(/\.[^/.]+$/, '')}.docx`, 'แปลง PDF เป็น Word (.docx)');
       } else if (activeTool === 'bank_statement') {
         const xlsxBlob = await pdfToExcel(files[0], pdfjs);
@@ -3177,6 +3179,7 @@ export default function PdfTools() {
       // handleProcessSuccess อ่านค่านี้ไปแล้วตอนถูกเรียก จึงล้างได้ทันที
       // (กันไม่ให้ค่าค้างไปล็อกไฟล์ของเครื่องมือแก้ไขบนหน้าที่ดาวน์โหลดผ่าน onDownload)
       relockOutputRef.current = null;
+      setPdfToWordProgress('');
       setIsProcessing(false);
     }
   };
@@ -7959,19 +7962,24 @@ export default function PdfTools() {
               {/* PDF TO WORD INSPECTOR */}
               {activeTool === 'pdf_to_word' && (
                 <div className="space-y-4">
-                  <div className="p-4 bg-teal-50 rounded-2xl border border-teal-200 text-xs text-teal-900 leading-relaxed">
-                    📝 <strong>แปลง PDF เป็น Word (.docx):</strong> โหมด <strong>คงรูปแบบเดิม</strong> — หน้า Word ขนาดเท่าต้นฉบับ เส้น ตาราง กรอบ สีพื้น โลโก้ รูป อยู่ตำแหน่งเดิม และข้อความทุกชิ้นวางตำแหน่ง/ฟอนต์/ขนาดเดิมแต่ <strong>แก้ไขได้</strong> • โหมด <strong>จัดข้อความใหม่</strong> — เอาเฉพาะข้อความมาเรียงเป็นย่อหน้า (เหมาะกับนำไปเขียนต่อ)<div className="mt-1.5 text-[11px] text-teal-700">ควรมีฟอนต์เดียวกับต้นฉบับในเครื่อง (เช่น TH SarabunPSK, Angsana New) เพื่อให้ตรงที่สุด • หน้าภาพสแกนจะเป็นภาพ (ใช้ OCR ก่อนถ้าต้องการแก้ข้อความ)</div>
+                  <div className="p-4 bg-purple-50/70 rounded-2xl border border-purple-200/80 text-xs text-purple-950 leading-relaxed">
+                    📝 <strong>แปลง PDF เป็น Word (.docx) แบบแก้ไขข้อความได้จริง:</strong>
+                    <ul className="mt-1.5 space-y-1 text-[11px] text-purple-900 list-disc pl-4">
+                      <li><strong>คงรูปแบบเดิม (แก้ไขได้):</strong> คงเส้น ตาราง กรอบ สีพื้น โลโก้เดิม และวางข้อความเป็น <strong>กล่องข้อความ Word มาตรฐาน (DrawingML TextBox)</strong> คลิกพิมพ์แก้ได้ทันทีทั้งฟอนต์ไทย (Angsana, TH Sarabun) และอังกฤษ</li>
+                      <li><strong>จัดข้อความใหม่ (Reflow):</strong> ดึงข้อความเรียงเป็นย่อหน้าต่อเนื่อง เหมาะกับนำไปจัดหน้าใหม่</li>
+                      <li><strong>รองรับไฟล์สแกนอัตโนมัติ:</strong> หากเป็นหน้าภาพสแกน ระบบจะอ่านอักษร OCR (ไทย+อังกฤษ) แล้วแปลงเป็นข้อความที่แก้ไขได้ให้อัตโนมัติ</li>
+                    </ul>
                   </div>
                   <div>
-                    <label className="block text-xs font-bold text-slate-800 mb-1">รูปแบบเอกสาร Word</label>
+                    <label className="block text-xs font-bold text-slate-800 mb-1.5">รูปแบบเอกสาร Word</label>
                     <div className="grid grid-cols-2 gap-2">
                       <button
                         type="button"
                         onClick={() => setPdfToWordLayout('reflow')}
-                        className={`py-2 px-3 text-xs rounded-xl border font-bold transition-all ${
+                        className={`py-2.5 px-3 text-xs rounded-xl border font-bold transition-all ${
                           pdfToWordLayout === 'reflow'
-                            ? 'bg-teal-600 text-white border-teal-600'
-                            : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                            ? 'bg-purple-50 text-purple-900 border-purple-400 ring-1 ring-purple-400'
+                            : 'bg-white text-slate-700 border-slate-200 hover:bg-purple-50/40'
                         }`}
                       >
                         จัดข้อความใหม่ (Reflow)
@@ -7979,16 +7987,22 @@ export default function PdfTools() {
                       <button
                         type="button"
                         onClick={() => setPdfToWordLayout('exact')}
-                        className={`py-2 px-3 text-xs rounded-xl border font-bold transition-all ${
+                        className={`py-2.5 px-3 text-xs rounded-xl border font-bold transition-all ${
                           pdfToWordLayout === 'exact'
-                            ? 'bg-teal-600 text-white border-teal-600'
-                            : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                            ? 'bg-purple-50 text-purple-900 border-purple-400 ring-1 ring-purple-400'
+                            : 'bg-white text-slate-700 border-slate-200 hover:bg-purple-50/40'
                         }`}
                       >
                         คงรูปแบบเดิม (แก้ไขได้)
                       </button>
                     </div>
                   </div>
+                  {isProcessing && pdfToWordProgress && (
+                    <div className="p-3 rounded-xl bg-purple-50 border border-purple-200 text-xs text-purple-800 font-medium flex items-center gap-2">
+                      <span className="w-2 h-2 rounded-full bg-purple-500 animate-pulse shrink-0" />
+                      <span>{pdfToWordProgress}</span>
+                    </div>
+                  )}
                 </div>
               )}
 

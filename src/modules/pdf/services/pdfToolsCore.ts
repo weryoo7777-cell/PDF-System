@@ -5,7 +5,7 @@ import {
 } from 'pdf-lib';
 import JSZip from 'jszip';
 import { renderXlsxToPdf, renderCsvToPdf, renderOdsToPdf } from './excelToPdfRender';
-import { pdfToDocxKeepLayout } from './pdfToWordLayout';
+import { pdfToDocxKeepLayout, type FallbackTextRun, type MaskBox } from './pdfToWordLayout';
 import { renderDocxToPdf } from './docxToPdfRender';
 import { renderPptxToPdf } from './pptxToPdfRender';
 import pako from 'pako';
@@ -5220,22 +5220,32 @@ function sanitizeXmlText(str: string): string {
     .replace(/>/g, '&gt;');
 }
 
-// 1. PDF TO DOCX (Real .docx OpenXML Generator via JSZip — supports Reflow Text & Exact Layout Image Embedding)
+// 1. PDF TO DOCX (Real .docx OpenXML Generator via JSZip — supports Reflow Text & Exact Layout Editable TextBoxes + Auto OCR)
 export async function pdfToDocx(
   file: File,
   pdfjsInstance: any,
-  layoutMode: 'reflow' | 'exact' = 'reflow'
+  layoutMode: 'reflow' | 'exact' = 'reflow',
+  onProgress?: (msg: string) => void
 ): Promise<Blob> {
   const zip = new JSZip();
 
   if (layoutMode === 'exact') {
-    // คงรูปแบบเดิม + แก้ไขข้อความได้: ภาพพื้นหลังที่ลบข้อความออก (เส้น ตาราง รูป) + กรอบข้อความที่ตำแหน่ง/ฟอนต์/ขนาดเดิม
-    // — ดู pdfToWordLayout.ts
+    // คงรูปแบบเดิม + แก้ไขข้อความได้จริง:
+    // ชั้นที่ 1: Content Stream Strip (รองรับฟอนต์ไทย CID/Subset)
+    // ชั้นที่ 2: pdf.js Text-Layer Fallback + Local Background Masking
+    // ชั้นที่ 3: Auto OCR (tha+eng) สำหรับหน้าภาพสแกน
     const bytes = new Uint8Array(await file.arrayBuffer());
     const docCache = new Map<Uint8Array, Promise<any>>();
-    const rasterize = async (pdf: Uint8Array, pageIndex: number, scale: number) => {
+    let ocrWorker: any = null;
+    let ocrInitFailed = false;
+
+    const getDoc = async (pdf: Uint8Array) => {
       if (!docCache.has(pdf)) docCache.set(pdf, pdfjsInstance.getDocument({ data: pdf.slice() }).promise);
-      const doc = await docCache.get(pdf)!;
+      return await docCache.get(pdf)!;
+    };
+
+    const rasterize = async (pdf: Uint8Array, pageIndex: number, scale: number) => {
+      const doc = await getDoc(pdf);
       const page = await doc.getPage(pageIndex + 1);
       const vp = page.getViewport({ scale, rotation: 0 });
       const canvas = document.createElement('canvas');
@@ -5255,18 +5265,332 @@ export async function pdfToDocx(
         png: new Uint8Array(await blob.arrayBuffer()),
       };
     };
+
+    const mulTransform = (m1: number[], m2: number[]): number[] => [
+      m1[0] * m2[0] + m1[2] * m2[1],
+      m1[1] * m2[0] + m1[3] * m2[1],
+      m1[0] * m2[2] + m1[2] * m2[3],
+      m1[1] * m2[2] + m1[3] * m2[3],
+      m1[0] * m2[4] + m1[2] * m2[5] + m1[4],
+      m1[1] * m2[4] + m1[3] * m2[5] + m1[5],
+    ];
+
+    const extractFallbackText = async (pageIndex: number, pageW: number, pageH: number): Promise<FallbackTextRun[]> => {
+      const doc = await getDoc(bytes);
+      const page = await doc.getPage(pageIndex + 1);
+      const vp = page.getViewport({ scale: 1, rotation: 0 });
+      const sx = pageW / Math.max(1, vp.width);
+      const sy = pageH / Math.max(1, vp.height);
+      const tc = await page.getTextContent();
+      const styles = (tc.styles || {}) as Record<string, { fontFamily?: string }>;
+
+      interface RawItem {
+        x: number;
+        baselineY: number;
+        top: number;
+        w: number;
+        h: number;
+        size: number;
+        text: string;
+        font: string;
+        bold: boolean;
+        italic: boolean;
+      }
+
+      const raw: RawItem[] = [];
+      for (const it of (tc.items || []) as any[]) {
+        if (!it || typeof it.str !== 'string' || !it.str.trim()) continue;
+        const m = Array.isArray(it.transform) && it.transform.length === 6 ? it.transform : [1, 0, 0, 1, 0, 0];
+        const tx = pdfjsInstance?.Util?.transform ? pdfjsInstance.Util.transform(vp.transform, m) : mulTransform(vp.transform, m);
+        // ข้ามข้อความแนวตั้งหรือเอียงมาก
+        if (Math.abs(tx[1]) > Math.abs(tx[0]) * 0.35) continue;
+        const rawSize = Math.hypot(tx[2], tx[3]) || Math.hypot(tx[0], tx[1]) || it.height || 11;
+        const size = Math.max(5, Math.min(200, rawSize * sy));
+        const x = Math.max(0, tx[4] * sx);
+        const baselineY = tx[5] * sy;
+        const top = Math.max(0, baselineY - size * 0.92);
+        const w = Math.max(size * 0.4, (typeof it.width === 'number' && it.width > 0 ? it.width : it.str.length * rawSize * 0.5) * sx);
+        const h = Math.max(size * 1.15, (typeof it.height === 'number' && it.height > 0 ? it.height : rawSize) * sy);
+        const fontKey = String(it.fontName || '');
+        const fontFamily = styles[fontKey]?.fontFamily || fontKey;
+        const bold = /bold|black|heavy|semibold|demi/i.test(fontKey) || /bold/i.test(fontFamily);
+        const italic = /italic|oblique/i.test(fontKey) || /italic|oblique/i.test(fontFamily);
+        raw.push({ x, baselineY, top, w, h, size, text: it.str, font: fontFamily || fontKey, bold, italic });
+      }
+
+      if (raw.length === 0) return [];
+
+      // จัดกลุ่มตามบรรทัดแนวนอน (baselineY ใกล้เคียงกัน)
+      raw.sort((a, b) => a.baselineY - b.baselineY || a.x - b.x);
+      const lines: RawItem[][] = [];
+      for (const item of raw) {
+        let matched: RawItem[] | null = null;
+        for (let i = lines.length - 1; i >= 0; i--) {
+          const ref = lines[i][0];
+          if (Math.abs(item.baselineY - ref.baselineY) <= Math.max(item.size, ref.size) * 0.45) {
+            matched = lines[i];
+            break;
+          }
+          if (item.baselineY - ref.baselineY > Math.max(item.size, ref.size) * 1.5) break;
+        }
+        if (matched) matched.push(item);
+        else lines.push([item]);
+      }
+
+      // แยกคอลัมน์ในแต่ละบรรทัดเมื่อช่องว่างกว้างกว่า 1.6x ของขนาดฟอนต์ (รักษาคอลัมน์ตาราง)
+      const runs: FallbackTextRun[] = [];
+      for (const line of lines) {
+        line.sort((a, b) => a.x - b.x);
+        let cur: RawItem[] = [line[0]];
+        const flushChunk = (chunk: RawItem[]) => {
+          let text = '';
+          let x0 = chunk[0].x;
+          let x1 = chunk[0].x + chunk[0].w;
+          let top = chunk[0].top;
+          let bottom = chunk[0].top + chunk[0].h;
+          let maxSize = chunk[0].size;
+          for (let i = 0; i < chunk.length; i++) {
+            const c = chunk[i];
+            if (i > 0) {
+              const prev = chunk[i - 1];
+              const gap = c.x - (prev.x + prev.w);
+              if (gap > Math.max(prev.size, c.size) * 0.22 && !text.endsWith(' ') && !c.text.startsWith(' ')) {
+                text += ' ';
+              }
+            }
+            text += c.text;
+            x0 = Math.min(x0, c.x);
+            x1 = Math.max(x1, c.x + c.w);
+            top = Math.min(top, c.top);
+            bottom = Math.max(bottom, c.top + c.h);
+            if (c.size > maxSize) maxSize = c.size;
+          }
+          const cleaned = text.trim();
+          if (!cleaned) return;
+          runs.push({
+            x: x0,
+            top,
+            w: Math.max(8, x1 - x0),
+            h: Math.max(maxSize * 1.15, bottom - top),
+            text: cleaned,
+            font: chunk[0].font,
+            size: maxSize,
+            bold: chunk.some(c => c.bold),
+            italic: chunk.some(c => c.italic),
+          });
+        };
+
+        for (let i = 1; i < line.length; i++) {
+          const prev = cur[cur.length - 1];
+          const next = line[i];
+          const gap = next.x - (prev.x + prev.w);
+          if (gap > Math.max(prev.size, next.size) * 1.6) {
+            flushChunk(cur);
+            cur = [next];
+          } else {
+            cur.push(next);
+          }
+        }
+        flushChunk(cur);
+      }
+      return runs;
+    };
+
+    const maskBoxesOnPng = async (png: Uint8Array, pageW: number, pageH: number, boxes: MaskBox[]): Promise<Uint8Array> => {
+      if (boxes.length === 0) return png;
+      const blob = new Blob([png as any], { type: 'image/png' });
+      const canvas = document.createElement('canvas');
+      let bmp: ImageBitmap | null = null;
+      let imgEl: HTMLImageElement | null = null;
+      let objUrl: string | null = null;
+
+      try {
+        if (typeof createImageBitmap === 'function') {
+          bmp = await createImageBitmap(blob);
+          canvas.width = bmp.width;
+          canvas.height = bmp.height;
+        } else {
+          objUrl = URL.createObjectURL(blob);
+          imgEl = await new Promise<HTMLImageElement>((resolve, reject) => {
+            const im = new Image();
+            im.onload = () => resolve(im);
+            im.onerror = reject;
+            im.src = objUrl!;
+          });
+          canvas.width = imgEl.naturalWidth || imgEl.width;
+          canvas.height = imgEl.naturalHeight || imgEl.height;
+        }
+        const ctx = canvas.getContext('2d', { willReadFrequently: true });
+        if (!ctx || canvas.width === 0 || canvas.height === 0) return png;
+        if (bmp) ctx.drawImage(bmp, 0, 0);
+        else if (imgEl) ctx.drawImage(imgEl, 0, 0);
+
+        const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+        const data = imgData.data;
+        const cw = canvas.width;
+        const ch = canvas.height;
+        const scaleX = cw / Math.max(1, pageW);
+        const scaleY = ch / Math.max(1, pageH);
+        const padX = Math.max(1, Math.round(scaleX * 0.8));
+        const padY = Math.max(1, Math.round(scaleY * 0.8));
+
+        for (const box of boxes) {
+          const rx0 = Math.max(0, Math.floor(box.x * scaleX) - padX);
+          const ry0 = Math.max(0, Math.floor(box.top * scaleY) - padY);
+          const rx1 = Math.min(cw - 1, Math.ceil((box.x + box.w) * scaleX) + padX);
+          const ry1 = Math.min(ch - 1, Math.ceil((box.top + box.h) * scaleY) + padY);
+          if (rx1 <= rx0 || ry1 <= ry0) continue;
+
+          // สุ่มสีพื้นหลังจากขอบรอบนอก 2px เพื่อกลืนกับสีหัวตารางหรือสีกระดาษเดิม
+          const counts = new Map<number, { count: number; r: number; g: number; b: number }>();
+          const samplePx = (px: number, py: number) => {
+            if (px < 0 || py < 0 || px >= cw || py >= ch) return;
+            const idx = (py * cw + px) * 4;
+            const r = data[idx], g = data[idx + 1], b = data[idx + 2];
+            const key = ((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3);
+            const cur = counts.get(key);
+            if (cur) { cur.count++; cur.r += r; cur.g += g; cur.b += b; }
+            else counts.set(key, { count: 1, r, g, b });
+          };
+          for (let px = Math.max(0, rx0 - 2); px <= Math.min(cw - 1, rx1 + 2); px += 2) {
+            samplePx(px, Math.max(0, ry0 - 2));
+            samplePx(px, Math.min(ch - 1, ry1 + 2));
+          }
+          for (let py = ry0; py <= ry1; py += 2) {
+            samplePx(Math.max(0, rx0 - 2), py);
+            samplePx(Math.min(cw - 1, rx1 + 2), py);
+          }
+
+          let best = { count: 0, r: 255, g: 255, b: 255 };
+          for (const entry of counts.values()) {
+            if (entry.count > best.count) best = entry;
+          }
+          const fillR = best.count > 0 ? Math.round(best.r / best.count) : 255;
+          const fillG = best.count > 0 ? Math.round(best.g / best.count) : 255;
+          const fillB = best.count > 0 ? Math.round(best.b / best.count) : 255;
+
+          ctx.fillStyle = `rgb(${fillR},${fillG},${fillB})`;
+          ctx.fillRect(rx0, ry0, rx1 - rx0 + 1, ry1 - ry0 + 1);
+        }
+
+        const outBlob = await new Promise<Blob | null>(res => canvas.toBlob(b => res(b), 'image/png'));
+        return outBlob ? new Uint8Array(await outBlob.arrayBuffer()) : png;
+      } finally {
+        try { bmp?.close(); } catch { /* ignore */ }
+        if (objUrl) URL.revokeObjectURL(objUrl);
+      }
+    };
+
+    const ocrPage = async (pageIndex: number, pageW: number, pageH: number): Promise<FallbackTextRun[]> => {
+      if (ocrInitFailed) return [];
+      const doc = await getDoc(bytes);
+      const page = await doc.getPage(pageIndex + 1);
+      const scale = 2;
+      const vp = page.getViewport({ scale, rotation: 0 });
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.ceil(vp.width));
+      canvas.height = Math.max(1, Math.ceil(vp.height));
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      if (!ctx) return [];
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      await page.render({ canvasContext: ctx, viewport: vp }).promise;
+
+      // ข้ามหน้าขาวเปล่า
+      const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+      let dark = 0, sampled = 0;
+      for (let i = 0; i < imgData.length; i += 4 * 16) {
+        sampled++;
+        if (0.299 * imgData[i] + 0.587 * imgData[i + 1] + 0.114 * imgData[i + 2] < 225) dark++;
+      }
+      if (sampled === 0 || dark / sampled < 0.001) return [];
+
+      try {
+        if (!ocrWorker) {
+          const tesseractMod: any = await import('tesseract.js');
+          const createWorker = tesseractMod.createWorker || tesseractMod.default?.createWorker;
+          if (!createWorker) {
+            ocrInitFailed = true;
+            return [];
+          }
+          ocrWorker = await createWorker('tha+eng', 1, {
+            workerPath: '/tesseract/worker.min.js',
+            corePath: '/tesseract/',
+            errorHandler: () => { /* suppress worker errors */ },
+          });
+        }
+
+        const recognizePromise = ocrWorker.recognize(canvas, {}, { blocks: true });
+        const timeoutPromise = new Promise<null>(res => setTimeout(() => res(null), 30000));
+        const res: any = await Promise.race([recognizePromise, timeoutPromise]);
+        if (!res?.data) return [];
+
+        const sx = pageW / Math.max(1, canvas.width);
+        const sy = pageH / Math.max(1, canvas.height);
+        const out: FallbackTextRun[] = [];
+        const rawLines: Array<{ text?: string; bbox?: { x0: number; y0: number; x1: number; y1: number }; confidence?: number }> = [];
+
+        if (Array.isArray(res.data.blocks)) {
+          for (const block of res.data.blocks) {
+            for (const para of block?.paragraphs || []) {
+              for (const line of para?.lines || []) rawLines.push(line);
+            }
+          }
+        }
+        if (rawLines.length === 0 && Array.isArray(res.data.lines)) {
+          rawLines.push(...res.data.lines);
+        }
+
+        for (const ln of rawLines) {
+          const text = String(ln?.text || '').replace(/\s+/g, ' ').trim();
+          const b = ln?.bbox;
+          if (!text || !b || b.x1 <= b.x0 || b.y1 <= b.y0) continue;
+          if (typeof ln.confidence === 'number' && ln.confidence < 25 && text.length <= 2) continue;
+          const x = Math.max(0, b.x0 * sx);
+          const top = Math.max(0, b.y0 * sy);
+          const w = Math.max(8, (b.x1 - b.x0) * sx);
+          const h = Math.max(8, (b.y1 - b.y0) * sy);
+          const size = Math.max(7, Math.min(48, h * 0.78));
+          out.push({ x, top, w, h, text, font: 'TH Sarabun New', size });
+        }
+        return out;
+      } catch {
+        ocrInitFailed = true;
+        return [];
+      }
+    };
+
     try {
-      return await pdfToDocxKeepLayout(bytes, { rasterize });
+      return await pdfToDocxKeepLayout(bytes, {
+        rasterize,
+        extractFallbackText,
+        maskBoxesOnPng,
+        ocrPage,
+        onProgress,
+      });
     } finally {
+      if (ocrWorker) { try { await ocrWorker.terminate(); } catch { /* ignore */ } }
       for (const p of docCache.values()) { try { (await p).destroy(); } catch { /* ข้าม */ } }
     }
   }
 
-  // Default 'reflow' mode — Editable paragraphs with page breaks
+  // Default 'reflow' mode — Editable paragraphs with page breaks (+ Auto OCR fallback for scanned PDFs)
+  onProgress?.('กำลังสกัดข้อความจาก PDF…');
   const textResult = await extractTextFromPdf(file, pdfjsInstance);
-  const paragraphs = textResult.text.split('\n').filter(p => p.trim().length > 0);
+  let paragraphs = textResult.text.split('\n').filter(p => p.trim().length > 0);
   if (paragraphs.length === 0) {
-    paragraphs.push(`เอกสาร: ${file.name}`, 'หมายเหตุ: ไม่พบข้อความใน Text Layer ของ PDF ฉบับนี้ (แนะนำให้เลือกโหมด "คงเลย์เอาต์เดิม (Exact Layout)" หรือใช้เครื่องมือ OCR)');
+    onProgress?.('ตรวจพบเอกสารสแกน กำลังอ่านอักษรด้วย OCR (ไทย+อังกฤษ)…');
+    try {
+      const ocrRes = await ocrFileToTextAndSearchablePdf(file, pdfjsInstance, 'tha+eng', (_pct, status) => {
+        onProgress?.(status);
+      });
+      paragraphs = ocrRes.text.split('\n').filter(p => p.trim().length > 0);
+    } catch {
+      // fallback below
+    }
+  }
+  if (paragraphs.length === 0) {
+    paragraphs.push(`เอกสาร: ${file.name}`, 'หมายเหตุ: ไม่พบข้อความในเอกสาร PDF ฉบับนี้');
   }
 
   zip.file('[Content_Types].xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -5274,6 +5598,7 @@ export async function pdfToDocx(
   <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
   <Default Extension="xml" ContentType="application/xml"/>
   <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+  <Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>
 </Types>`);
 
   zip.file('_rels/.rels', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -5282,7 +5607,12 @@ export async function pdfToDocx(
 </Relationships>`);
 
   zip.file('word/_rels/document.xml.rels', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"/>`);
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rIdStyles" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+</Relationships>`);
+
+  zip.file('word/styles.xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="TH Sarabun New" w:hAnsi="TH Sarabun New" w:cs="TH Sarabun New" w:eastAsia="TH Sarabun New"/><w:sz w:val="28"/><w:szCs w:val="28"/><w:lang w:val="en-US" w:bidi="th-TH"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:before="0" w:after="120" w:line="276" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/></w:style></w:styles>`);
 
   const pXml = paragraphs.map((p, idx) => {
     const trimmed = p.trim();
@@ -5290,9 +5620,9 @@ export async function pdfToDocx(
     const escaped = sanitizeXmlText(p);
     if (isPageHeader) {
       const br = idx > 0 ? '<w:br w:type="page"/>' : '';
-      return `<w:p><w:r>${br}<w:rPr><w:b/><w:color w:val="4F46E5"/><w:rFonts w:ascii="Sarabun" w:hAnsi="Sarabun" w:cs="Sarabun"/><w:sz w:val="22"/></w:rPr><w:t xml:space="preserve">${escaped}</w:t></w:r></w:p>`;
+      return `<w:p><w:r>${br}<w:rPr><w:b/><w:bCs/><w:color w:val="6D28D9"/><w:rFonts w:ascii="TH Sarabun New" w:hAnsi="TH Sarabun New" w:cs="TH Sarabun New" w:eastAsia="TH Sarabun New"/><w:sz w:val="26"/><w:szCs w:val="26"/><w:lang w:val="en-US" w:bidi="th-TH"/></w:rPr><w:t xml:space="preserve">${escaped}</w:t></w:r></w:p>`;
     }
-    return `<w:p><w:r><w:rPr><w:rFonts w:ascii="Sarabun" w:hAnsi="Sarabun" w:cs="Sarabun"/><w:sz w:val="24"/></w:rPr><w:t xml:space="preserve">${escaped}</w:t></w:r></w:p>`;
+    return `<w:p><w:r><w:rPr><w:rFonts w:ascii="TH Sarabun New" w:hAnsi="TH Sarabun New" w:cs="TH Sarabun New" w:eastAsia="TH Sarabun New"/><w:sz w:val="28"/><w:szCs w:val="28"/><w:lang w:val="en-US" w:bidi="th-TH"/></w:rPr><w:t xml:space="preserve">${escaped}</w:t></w:r></w:p>`;
   }).join('');
 
   zip.file('word/document.xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
