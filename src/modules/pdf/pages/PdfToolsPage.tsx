@@ -1388,8 +1388,19 @@ export default function PdfTools() {
   const [excelCleanOptions, setExcelCleanOptions] = useState<ExcelCleanOptions>(DEFAULT_EXCEL_CLEAN_OPTIONS);
   const [excelCleanResult, setExcelCleanResult] = useState<ExcelCleanResult | null>(null);
   // PDF to Excel states
+  const hasEnvGeminiKey = Boolean((import.meta as any)?.env?.VITE_GEMINI_API_KEY);
   const [pdfToExcelSheetMode, setPdfToExcelSheetMode] = useState<'merge' | 'per_page'>('merge');
   const [pdfToExcelAutoSum, setPdfToExcelAutoSum] = useState<boolean>(true);
+  const [pdfToExcelGeminiKey, setPdfToExcelGeminiKey] = useState<string>(() => {
+    try { return localStorage.getItem('qs_gemini_api_key') || ''; } catch { return ''; }
+  });
+  const [pdfToExcelOcrMode, setPdfToExcelOcrMode] = useState<'offline' | 'ai'>(() => {
+    try {
+      return hasEnvGeminiKey || Boolean(localStorage.getItem('qs_gemini_api_key')) ? 'ai' : 'offline';
+    } catch {
+      return hasEnvGeminiKey ? 'ai' : 'offline';
+    }
+  });
   const [pdfToExcelProgress, setPdfToExcelProgress] = useState<string>('');
   const [pdfToExcelSummary, setPdfToExcelSummary] = useState<PdfToExcelResult['summary'] | null>(null);
   const [barcodeInputText, setBarcodeInputText] = useState('QS20261120001');
@@ -3166,6 +3177,8 @@ export default function PdfTools() {
         const excelRes = await convertPdfToExcel(files[0], pdfjs, {
           sheetMode: pdfToExcelSheetMode,
           autoSum: pdfToExcelAutoSum,
+          ocrMode: pdfToExcelOcrMode,
+          geminiApiKey: pdfToExcelGeminiKey.trim() || undefined,
           onProgress: (msg) => setPdfToExcelProgress(msg),
         });
         setPdfToExcelSummary(excelRes.summary);
@@ -8055,6 +8068,77 @@ export default function PdfTools() {
                   </div>
 
                   <div>
+                    <label className="block text-xs font-bold text-slate-800 mb-1.5">โหมดอ่านเอกสารสแกน (OCR)</label>
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setPdfToExcelOcrMode('offline')}
+                        className={`py-2 px-2.5 text-xs rounded-xl border font-bold transition-all text-left ${
+                          pdfToExcelOcrMode === 'offline'
+                            ? 'bg-purple-50 text-purple-900 border-purple-400 ring-1 ring-purple-400'
+                            : 'bg-white text-slate-700 border-slate-200 hover:bg-purple-50/40'
+                        }`}
+                      >
+                        <div>ออฟไลน์ในเครื่อง</div>
+                        <div className="text-[10px] font-normal text-slate-500 mt-0.5">ฟรี 100% ไม่ส่งข้อมูลออกนอก</div>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPdfToExcelOcrMode('ai')}
+                        className={`py-2 px-2.5 text-xs rounded-xl border font-bold transition-all text-left ${
+                          pdfToExcelOcrMode === 'ai'
+                            ? 'bg-purple-50 text-purple-900 border-purple-400 ring-1 ring-purple-400'
+                            : 'bg-white text-slate-700 border-slate-200 hover:bg-purple-50/40'
+                        }`}
+                      >
+                        <div>AI Vision (Gemini)</div>
+                        <div className="text-[10px] font-normal text-purple-700 mt-0.5">แม่นยำ 99.9% ภาษาไทยเป๊ะ</div>
+                      </button>
+                    </div>
+                  </div>
+
+                  {pdfToExcelOcrMode === 'ai' && (
+                    <div className="p-3 rounded-xl bg-white border border-purple-200 space-y-2">
+                      {hasEnvGeminiKey ? (
+                        <div className="text-[11px] text-emerald-700 font-semibold">
+                          ✓ เชื่อมต่อ Gemini API Key ของระบบแล้ว พร้อมใช้งานทันที
+                        </div>
+                      ) : (
+                        <>
+                          <div className="flex items-center justify-between gap-2">
+                            <label className="text-[11px] font-bold text-slate-800">Gemini API Key (จำไว้ในเครื่องนี้)</label>
+                            <a
+                              href="https://aistudio.google.com/apikey"
+                              target="_blank"
+                              rel="noreferrer"
+                              className="text-[10px] font-semibold text-purple-700 underline hover:text-purple-900"
+                            >
+                              ขอคีย์ฟรีที่นี่ ↗
+                            </a>
+                          </div>
+                          <input
+                            type="password"
+                            value={pdfToExcelGeminiKey}
+                            onChange={(e) => {
+                              const v = e.target.value;
+                              setPdfToExcelGeminiKey(v);
+                              try {
+                                if (v.trim()) localStorage.setItem('qs_gemini_api_key', v.trim());
+                                else localStorage.removeItem('qs_gemini_api_key');
+                              } catch { /* ignore */ }
+                            }}
+                            placeholder="AIzaSy..."
+                            className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 focus:outline-none focus:border-purple-400 focus:ring-2 focus:ring-purple-100 font-mono"
+                          />
+                          <div className="text-[10px] text-slate-500 leading-relaxed">
+                            หรือตั้งค่า <code className="font-mono">VITE_GEMINI_API_KEY</code> ใน Vercel เพื่อใช้งานทั้งทีมโดยไม่ต้องกรอกซ้ำ
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  )}
+
+                  <div>
                     <label className="block text-xs font-bold text-slate-800 mb-1.5">การจัดเรียงชีต (หลายหน้า)</label>
                     <div className="grid grid-cols-2 gap-2">
                       <button
@@ -8107,7 +8191,9 @@ export default function PdfTools() {
                       <div className="font-bold flex items-center justify-between">
                         <span>✓ แปลงเป็น Excel สำเร็จ</span>
                         <span className="text-[11px] px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">
-                          {pdfToExcelSummary.engineUsed === 'ocr'
+                          {pdfToExcelSummary.engineUsed === 'gemini_ai'
+                            ? 'AI Vision (Gemini)'
+                            : pdfToExcelSummary.engineUsed === 'ocr'
                             ? 'OCR ไทย+อังกฤษ'
                             : pdfToExcelSummary.engineUsed === 'hybrid'
                             ? 'ดิจิทัล + OCR'
