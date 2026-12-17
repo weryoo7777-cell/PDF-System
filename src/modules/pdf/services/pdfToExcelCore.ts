@@ -17,10 +17,6 @@ export interface PdfToExcelOptions {
   sheetMode?: 'merge' | 'per_page';
   /** ใส่สูตร =SUM(...) ในแถวรวมอัตโนมัติ */
   autoSum?: boolean;
-  /** โหมดการอ่านเอกสาร: 'auto' (ใช้ Gemini AI ถ้ามีคีย์ ไม่งั้นใช้ออฟไลน์), 'ai' (บังคับ Gemini AI), 'offline' (ในเครื่อง 100%) */
-  ocrMode?: 'auto' | 'ai' | 'offline';
-  /** Google Gemini API Key (สำหรับโหมด AI Vision ที่ความแม่นยำเทียบเท่าการอ่านด้วย AI ในแชต) */
-  geminiApiKey?: string;
   onProgress?: (msg: string) => void;
 }
 
@@ -37,7 +33,7 @@ export interface PdfToExcelResult {
     sheetCount: number;
     dataRowCount: number;
     colCount: number;
-    engineUsed: 'digital' | 'ocr' | 'hybrid' | 'gemini_ai';
+    engineUsed: 'digital' | 'ocr' | 'hybrid';
     gridDetectedPages: number;
     columnTotals: PdfToExcelColumnTotal[];
   };
@@ -498,10 +494,10 @@ function joinTokensClean(tokens: TextToken[]): string {
     const curThaiOrDot = /^[\u0E00-\u0E7F.]/.test(cur.text);
     const needSpace =
       prevThai && curThai
-        ? gap >= Math.max(4, medH * 0.45)
+        ? gap >= Math.max(5, medH * 0.56)
         : prevThaiOrDot && curThaiOrDot
-        ? gap >= Math.max(3.5, medH * 0.35)
-        : gap >= Math.max(1.5, medH * 0.16);
+        ? gap >= Math.max(4, medH * 0.44)
+        : gap >= Math.max(1.8, medH * 0.18);
     out += (needSpace ? ' ' : '') + cur.text;
   }
   return out.replace(/\s+/g, ' ').trim();
@@ -529,22 +525,156 @@ function groupTokensIntoTextLines(tokens: TextToken[]): string[] {
   return rows.map(r => joinTokensClean(r)).filter(Boolean);
 }
 
-function normalizeCellText(raw: string): string {
+export function normalizeCellText(raw: string): string {
   let s = raw.replace(/\s+/g, ' ').trim();
   // ลบเส้นขอบที่อาจหลุดติดขอบซ้าย/ขวา
-  s = s.replace(/^[|_[\]]+\s*/, '').replace(/\s*[|_[\]]+$/, '').trim();
-  // แก้เว้นวรรคหลุดกลางคำย่อและคำไทยพื้นฐานจาก OCR
+  s = s.replace(/^[|_[\]“”"']+\s*/, '').replace(/\s*[|_[\]]+$/, '').trim();
+  // รวมสระอำที่แยกเป็น ํ + า และดึงสระบน/ล่าง/วรรณยุกต์ที่หลุดเว้นวรรคกลับติดพยัญชนะเดิม
   s = s
-    .replace(/บ\s*จ\s*ก\s*\.\s*/g, 'บจก.')
-    .replace(/ห\s*จ\s*ก\s*\.\s*/g, 'หจก.')
-    .replace(/บ\s*ม\s*จ\s*\.\s*/g, 'บมจ.')
-    .replace(/บ\s+ริ\s*ษั\s*ท/g, 'บริษัท')
-    .replace(/จำ\s+กั\s*ด/g, 'จำกัด')
-    .replace(/ประ\s+จำ\s*เดือน/g, 'ประจำเดือน')
+    .replace(/\s*\u0E4D\s*\u0E32/g, '\u0E33')
+    .replace(/\s+([\u0E31\u0E34-\u0E3A\u0E47-\u0E4E])/g, '$1');
+  // แก้คำย่อและคำศัพท์มาตรฐานทางบัญชี/ภาษีที่ OCR ไทยมักสับสนบ่อย (ทำก่อนเชื่อมตัวเดี่ยวเพื่อไม่ให้ดึงตัวอักษรผิดคำ)
+  s = s
+    .replace(/บ\s*จ\s*ก\s*\.?\s*/g, 'บจก.')
+    .replace(/ห\s*จ\s*ก\s*\.?\s*/g, 'หจก.')
+    .replace(/บ\s*ม\s*จ\s*\.?\s*/g, 'บมจ.')
+    .replace(/บ\s*ริ\s*ษั\s*ท/g, 'บริษัท')
+    .replace(/จำ\s*กั\s*ด/g, 'จำกัด')
+    .replace(/ประ\s*จำ\s*เดือน/g, 'ประจำเดือน')
+    .replace(/รายงานภาษีซือ(?!้)/g, 'รายงานภาษีซื้อ')
+    .replace(/ผู้เลียภาษี/g, 'ผู้เสียภาษี')
+    .replace(/ภาษีอา\s+กร/g, 'ภาษีอากร')
+    .replace(/เลขที(?=\s|\d)/g, 'เลขที่')
+    .replace(/\(\s*13\s*(?:nan|nin|หลก|หลัก)\s*\)/gi, '(13 หลัก)')
+    .replace(/ส\s*ถาน\s*ประกอบ\s*การ/g, 'สถานประกอบการ')
+    .replace(/ผู้\s*ประกอบ\s*การ/g, 'ผู้ประกอบการ')
     .replace(/ว\s*\.?\s*ด\s*\.?\s*ป\s*\.*/g, 'ว.ด.ป')
+    .replace(/มูลคา(?=\s|สินค้า)/g, 'มูลค่า')
+    .replace(/ภาษีมูลค่าเพิม(?!่)/g, 'ภาษีมูลค่าเพิ่ม')
+    .replace(/^(?:ลาดบ|ลำดบ)$/g, 'ลำดับ');
+  // แก้เว้นวรรคในวงเล็บ และเว้นวรรคหน้าสระตาม (ะ า ำ) หรือพยัญชนะการันต์ (ร์ ย์ ด์ ฯลฯ) หรือหลังสระหน้า (เ แ โ ใ ไ) ซึ่งภาษาไทยไม่มีทางเว้น
+  s = s
+    .replace(/\(\s+/g, '(')
+    .replace(/\s+\)/g, ')')
+    .replace(/([\u0E00-\u0E7F])\s+([ะาำๆฯ])/g, '$1$2')
+    .replace(/([\u0E00-\u0E7F])\s+([ก-ฮ]\u0E4C)/g, '$1$2')
+    .replace(/([เแโใไ])\s+([\u0E00-\u0E7F])/g, '$1$2')
+    .replace(/([ตอจ])\s+\./g, '$1.');
+  // เชื่อมพยัญชนะเดี่ยวที่หลุดแยกจากคำไทย (เชื่อมเข้าคำถัดไปก่อน แล้วค่อยเชื่อมตัวท้ายที่หลุด ไม่ดึงอักษรย่อที่มีจุดตามหลัง เช่น ต. อ. จ.)
+  s = s
+    .replace(/(^|\s|\.|[(])([ก-ฮ])\s+(?![ก-ฮ]\.)([\u0E00-\u0E7F])/g, (m, sp, a, b) => (a === 'ณ' || a === b ? m : `${sp}${a}${b}`))
+    .replace(/([\u0E00-\u0E7F])\s+([ก-ฮ][\u0E31\u0E34-\u0E3A\u0E47-\u0E4E]*)(?=$|[\s()]|\d)(?!\.)/g, (m, a, b) => (b === 'ณ' ? m : `${a}${b}`))
+    .replace(/([ตอจ]\.)\s+([\u0E00-\u0E7F])/g, '$1$2')
     .replace(/(\d)\s*,\s*(\d{3})/g, '$1,$2')
     .replace(/(\d)\s*\.\s*(\d{2})$/g, '$1.$2');
-  return s.trim();
+  // ลบจุดขยะลอยท้ายคำไทยหรือหลังวงเล็บปิด (ยกเว้นคำย่อที่ลงท้ายด้วยจุดจริง)
+  s = s
+    .replace(/([\u0E00-\u0E7F])\s*\.(?:\s*\.)*$/g, (m, ch) => (/(?:บจก|หจก|บมจ|จก|จำกัด)\.$/.test(s) ? m : ch))
+    .replace(/([\u0E00-\u0E7F]\))\s*\.(?:\s*\.)*$/g, '$1');
+  return s.replace(/\s+/g, ' ').trim();
+}
+
+/** คำนวณระยะต่างอักขระแบบ Levenshtein สำหรับรวมชื่อบริษัท/รายการที่ซ้ำกันในตารางเดียวกัน */
+function levenshteinDist(a: string, b: string, maxLimit = 3): number {
+  if (a === b) return 0;
+  const m = a.length, n = b.length;
+  if (Math.abs(m - n) > maxLimit) return maxLimit + 1;
+  let prev = new Int32Array(n + 1);
+  let curr = new Int32Array(n + 1);
+  for (let j = 0; j <= n; j++) prev[j] = j;
+  for (let i = 1; i <= m; i++) {
+    curr[0] = i;
+    let rowMin = i;
+    for (let j = 1; j <= n; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      const val = Math.min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost);
+      curr[j] = val;
+      if (val < rowMin) rowMin = val;
+    }
+    if (rowMin > maxLimit) return maxLimit + 1;
+    const tmp = prev;
+    prev = curr;
+    curr = tmp;
+  }
+  return prev[n];
+}
+
+/**
+ * ปรับชื่อผู้ขาย/รายการที่ซ้ำหลายแถวในคอลัมน์ข้อความให้สะกดตรงกันอัตโนมัติ (Intra-Table Consistency Voting)
+ * เช่น "กรมศุลกาก ร" (1 แถว) ที่คล้ายกับ "กรมศุลกากร" (9 แถว) จะถูกปรับให้สะอาดตรงกันทุกแถว
+ */
+export function consolidateRepeatedTextColumns(tableHeaders: string[][], dataRows: string[][]): void {
+  if (dataRows.length < 3) return;
+  const numCols = Math.max(...dataRows.map(r => r.length), ...tableHeaders.map(r => r.length));
+  const headers = Array.from({ length: numCols }, (_, c) =>
+    tableHeaders.map(hr => hr[c] || '').join(' ').trim()
+  );
+
+  const normKey = (s: string) => s.replace(/[\s.,\-()'"]/g, '').toLowerCase();
+  const qualityScore = (s: string, count: number): number => {
+    // ให้คะแนนสูงกับข้อความที่เจอบ่อยกว่า, ไม่มีจุด/ขยะแปลกปลอม, ไม่มีช่องว่างประหลาด
+    const noisePenalty = (s.match(/[|_~`“”]/g)?.length || 0) * 4 + (s.match(/\s\./g)?.length || 0) * 3;
+    const brokenThaiPenalty = (s.match(/[\u0E00-\u0E7F]\s+[ก-ฮ](?=\s|$)/g)?.length || 0) * 3;
+    return count * 10 - noisePenalty - brokenThaiPenalty;
+  };
+
+  for (let c = 0; c < numCols; c++) {
+    const hdr = headers[c];
+    // ทำเฉพาะคอลัมน์ข้อความ/ชื่อ (ข้ามคอลัมน์ลำดับ วันที่ รหัสเอกสาร และตัวเลขเงิน)
+    const isCodeOrNum =
+      c === 0 ||
+      /ว\s*\.?\s*ด\s*\.?\s*ป|วันที่|เลขที่|เล่มที่|รหัส|มูลค่า|จำนวนเงิน|ภาษี|ราคา|ยอด|date|code|amount|vat|tax/i.test(hdr);
+    if (isCodeOrNum) continue;
+
+    // ตรวจว่าเป็นคอลัมน์ข้อความที่มีความยาวเฉลี่ย >= 6 อักขระ
+    const freq = new Map<string, number>();
+    let textCount = 0;
+    let totalLen = 0;
+    for (const r of dataRows) {
+      const v = (r[c] || '').trim();
+      if (!v || parseExcelNumber(v).isNumber) continue;
+      textCount++;
+      totalLen += v.length;
+      freq.set(v, (freq.get(v) || 0) + 1);
+    }
+    if (textCount < 3 || totalLen / textCount < 6) continue;
+
+    const uniqueVals = Array.from(freq.entries()).map(([text, count]) => ({
+      text,
+      count,
+      key: normKey(text),
+      score: qualityScore(text, count),
+    }));
+    uniqueVals.sort((a, b) => b.score - a.score);
+
+    const canonicalMap = new Map<string, string>();
+    const clusters: Array<{ canonical: string; key: string }> = [];
+
+    for (const item of uniqueVals) {
+      if (item.key.length < 6) continue;
+      const maxDist = item.key.length >= 16 ? 3 : item.key.length >= 10 ? 2 : 1;
+      let matched: string | null = null;
+      for (const cl of clusters) {
+        if (item.key === cl.key || levenshteinDist(item.key, cl.key, maxDist) <= maxDist) {
+          matched = cl.canonical;
+          break;
+        }
+      }
+      if (matched) {
+        canonicalMap.set(item.text, matched);
+      } else {
+        clusters.push({ canonical: item.text, key: item.key });
+      }
+    }
+
+    if (canonicalMap.size > 0) {
+      for (const r of dataRows) {
+        const cur = (r[c] || '').trim();
+        const best = canonicalMap.get(cur);
+        if (best) r[c] = best;
+      }
+    }
+  }
 }
 
 /** กู้คืนรูปแบบวันที่ไทย dd/mm/yy เมื่อ OCR อ่านเครื่องหมาย "/" เป็นเลข 7 หรือ 1 (เช่น 31707162 → 31/07/62, 151162 → 15/11/62) */
@@ -701,6 +831,8 @@ function cropCleanCanvas(
   const ctx = out.getContext('2d', { willReadFrequently: true })!;
   ctx.fillStyle = '#FFFFFF';
   ctx.fillRect(0, 0, out.width, out.height);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
   ctx.drawImage(src, sx0, sy0, sw, sh, pad, pad, dw, dh);
 
   // เช็กว่ามีหมึกจริงในบริเวณภาพหรือไม่
@@ -940,7 +1072,7 @@ async function ocrBorderedTable(
     const edgeTrim = Math.round(cw * 0.03);
     const hdrBands = splitHorizontalTextBands(edgeTrim, 8, cw - edgeTrim, grid.hLinesPx[0] - 5);
     for (const band of hdrBands) {
-      const bandCrop = cropCleanCanvas(cleanPageCanvas, edgeTrim, band.y0, cw - edgeTrim, band.y1, 22, 1);
+      const bandCrop = cropCleanCanvas(cleanPageCanvas, edgeTrim, band.y0, cw - edgeTrim, band.y1, 24, 1.3);
       if (!bandCrop.hasInk) continue;
       const tks = await runOcrWith(thaEngWorker, bandCrop.canvas, '7', '');
       const cleaned = normalizeCellText(joinTokensClean(tks));
@@ -1068,10 +1200,10 @@ async function ocrBorderedTable(
         const si = r - startGridRow;
         const sy0 = Math.floor(grid.hLinesPx[r] + insetY);
         const sy1 = Math.ceil(grid.hLinesPx[r + 1] - insetY);
-        const cellCrop = cropCleanCanvas(cleanPageCanvas, colX0, sy0, colX1, sy1, 20, 1);
+        const cellCrop = cropCleanCanvas(cleanPageCanvas, colX0, sy0, colX1, sy1, 22, 1.35);
         if (!cellCrop.hasInk) continue;
         const cCtx = cellCrop.canvas.getContext('2d', { willReadFrequently: true })!;
-        scrubBorderArtifacts(cCtx, 20, 20, cellCrop.canvas.width - 40, cellCrop.canvas.height - 40);
+        scrubBorderArtifacts(cCtx, 22, 22, cellCrop.canvas.width - 44, cellCrop.canvas.height - 44);
         const tks = await runOcrWith(colWorker, cellCrop.canvas, '7', whitelist);
         cellTexts[si][c] = normalizeCellText(joinTokensClean(tks));
       }
@@ -1742,110 +1874,7 @@ export async function buildStyledExcelWorkbook(
 }
 
 // ---------------------------------------------------------------------------
-// 4.5 Gemini Vision AI Table Extractor (ความแม่นยำระดับ AI Vision ไทย+อังกฤษ 99.9%)
-// ---------------------------------------------------------------------------
-
-async function extractPageWithGeminiVision(
-  canvas: HTMLCanvasElement,
-  apiKey: string,
-  pageNum: number
-): Promise<ExtractedSheetData> {
-  const dataUrl = canvas.toDataURL('image/jpeg', 0.9);
-  const base64 = dataUrl.split(',')[1] || '';
-
-  const prompt = `คุณคือผู้เชี่ยวชาญบัญชีและ OCR ภาษาไทย/อังกฤษ จงถอดข้อมูลทั้งหมดจากภาพหน้าเอกสารตารางหน้านี้เป็น JSON อย่างแม่นยำ 100% ทุกตัวอักษร ทุกวรรณยุกต์ และทุกทศนิยม
-
-กฎสำคัญ:
-1. "docHeaders": อาร์เรย์ของบรรทัดหัวเอกสารเหนือตาราง (เช่น ชื่อรายงาน, ประจำเดือน, ชื่อผู้ประกอบการ, ที่อยู่, เลขประจำตัวผู้เสียภาษี 13 หลัก) เรียงจากบนลงล่าง (ถ้าไม่มีให้เป็น [])
-2. "tableHeaders": อาร์เรย์ 2 มิติของแถวหัวตาราง (1 แถว หรือ 2 แถวกรณีมีหัวตารางผสาน เช่น แถวบน ["ลำดับ","ใบกำกับภาษี","","ชื่อผู้ซื้อสินค้า/ผู้รับบริการ","มูลค่าสินค้า\\nหรือบริการ","จำนวนเงิน\\nภาษีมูลค่าเพิ่ม"] และแถวล่าง ["","ว.ด.ป","เล่มที่/เลขที่","","",""])
-3. "headerMerges": อาร์เรย์ของ { "r0":0, "c0":1, "r1":0, "c1":2 } สำหรับเซลล์ที่ผสานในหัวตาราง (0-indexed อิงตาม tableHeaders) ถ้าไม่มีให้เป็น []
-4. "dataRows": อาร์เรย์ 2 มิติของข้อมูลทุกแถวในตาราง ยกเว้นแถว "รวม / Total" ด้านล่างสุด
-   - คงเลข 0 นำหน้าทุกตัว เช่น "04/07/62", "050645", "07083", "0105554089657"
-   - ตัวเลขเงินให้ใส่ทศนิยม 2 ตำแหน่งตรงตามเอกสาร เช่น "216,642.86", "15,165.00"
-   - สะกดชื่อบริษัทไทยและอังกฤษให้ถูกต้องตามต้นฉบับ 100%
-   - ทุกแถวต้องมีจำนวนคอลัมน์เท่ากันเป๊ะ
-5. "hasExplicitTotalRow": true หากหน้านี้มีแถวสรุปยอด "รวม / Total" ที่ด้านล่างตาราง, ไม่งั้น false
-6. "totalLabel": ป้ายข้อความของแถวรวม เช่น "รวม"
-
-ตอบกลับเป็น JSON object เท่านั้น ห้ามมีข้อความอื่นประกอบ:
-{"docHeaders":[],"tableHeaders":[[]],"headerMerges":[],"dataRows":[[]],"hasExplicitTotalRow":false,"totalLabel":"รวม"}`;
-
-  const models = ['gemini-2.5-flash', 'gemini-2.0-flash'];
-  let lastError = 'ไม่สามารถเชื่อมต่อ Gemini API ได้';
-
-  for (const model of models) {
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey.trim())}`;
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        contents: [
-          {
-            parts: [
-              { text: prompt },
-              { inline_data: { mime_type: 'image/jpeg', data: base64 } },
-            ],
-          },
-        ],
-        generationConfig: {
-          temperature: 0,
-          responseMimeType: 'application/json',
-        },
-      }),
-    });
-
-    if (!res.ok) {
-      const errText = await res.text().catch(() => '');
-      if (res.status === 404) {
-        lastError = `ไม่พบโมเดล ${model}`;
-        continue;
-      }
-      if (res.status === 400 || res.status === 401 || res.status === 403) {
-        throw new Error('Gemini API Key ไม่ถูกต้องหรือไม่มีสิทธิ์ใช้งาน กรุณาตรวจสอบคีย์อีกครั้ง');
-      }
-      if (res.status === 429) {
-        throw new Error('โควตา Gemini API เต็มชั่วคราว กรุณารอสักครู่หรือสลับใช้โหมดออฟไลน์');
-      }
-      throw new Error(`Gemini API ผิดพลาด (${res.status}): ${errText.slice(0, 140)}`);
-    }
-
-    const json = await res.json();
-    const rawText: string =
-      json?.candidates?.[0]?.content?.parts?.map((p: any) => p?.text || '').join('') || '';
-    const cleaned = rawText.replace(/^```json\s*/i, '').replace(/```\s*$/i, '').trim();
-    const parsed = JSON.parse(cleaned);
-
-    const docHeaders = Array.isArray(parsed.docHeaders) ? parsed.docHeaders.map((s: any) => String(s ?? '').trim()).filter(Boolean) : [];
-    const tableHeaders = Array.isArray(parsed.tableHeaders)
-      ? parsed.tableHeaders.map((row: any) => (Array.isArray(row) ? row.map((c: any) => String(c ?? '').trim()) : []))
-      : [];
-    const dataRows = Array.isArray(parsed.dataRows)
-      ? parsed.dataRows
-          .map((row: any) => (Array.isArray(row) ? row.map((c: any) => String(c ?? '').trim()) : []))
-          .filter((r: string[]) => r.some(c => c.length > 0))
-      : [];
-    const headerMerges = Array.isArray(parsed.headerMerges)
-      ? parsed.headerMerges
-          .filter((m: any) => m && typeof m.r0 === 'number' && typeof m.c0 === 'number' && typeof m.r1 === 'number' && typeof m.c1 === 'number')
-          .map((m: any) => ({ r0: m.r0, c0: m.c0, r1: m.r1, c1: m.c1 }))
-      : [];
-
-    return {
-      name: `หน้า ${pageNum}`,
-      docHeaders,
-      tableHeaders,
-      dataRows,
-      hasExplicitTotalRow: Boolean(parsed.hasExplicitTotalRow),
-      totalLabel: String(parsed.totalLabel || 'รวม').trim() || 'รวม',
-      headerMerges,
-    };
-  }
-
-  throw new Error(lastError);
-}
-
-// ---------------------------------------------------------------------------
-// 5. Main Entry Point: convertPdfToExcel
+// 5. Main Entry Point: convertPdfToExcel (100% Client-Side High-Accuracy Mode)
 // ---------------------------------------------------------------------------
 
 export async function convertPdfToExcel(
@@ -1855,13 +1884,6 @@ export async function convertPdfToExcel(
 ): Promise<PdfToExcelResult> {
   const sheetMode = options.sheetMode || 'merge';
   const autoSum = options.autoSum !== false;
-  const ocrMode = options.ocrMode || 'auto';
-  const envKey = (import.meta as any)?.env?.VITE_GEMINI_API_KEY || '';
-  const apiKey = (options.geminiApiKey ?? envKey ?? '').trim();
-  const useGeminiAi = (ocrMode === 'ai' || (ocrMode === 'auto' && apiKey.length > 10)) && apiKey.length > 10;
-  if (ocrMode === 'ai' && !apiKey) {
-    throw new Error('กรุณากรอก Gemini API Key เพื่อใช้งานโหมด AI Vision (ฟรีจาก Google AI Studio)');
-  }
   const onProgress = options.onProgress;
 
   onProgress?.('กำลังเปิดไฟล์ PDF…');
@@ -1874,7 +1896,6 @@ export async function convertPdfToExcel(
   let ocrFailed = false;
   let usedDigital = false;
   let usedOcr = false;
-  let usedGemini = false;
   let gridDetectedPages = 0;
 
   const ensureOcrWorkers = async () => {
@@ -1887,11 +1908,21 @@ export async function convertPdfToExcel(
         return { thaEng: null, eng: null };
       }
       if (!ocrWorker) {
-        ocrWorker = await createWorker('tha+eng', 1, {
-          workerPath: '/tesseract/worker.min.js',
-          corePath: '/tesseract/',
-          errorHandler: () => { /* suppress */ },
-        });
+        // โหลดโมเดลภาษาไทยรุ่นความแม่นยำสูง (tessdata_best) ก่อน หากเครือข่ายไม่รองรับจะสลับกลับเป็นรุ่นมาตรฐานอัตโนมัติ
+        try {
+          ocrWorker = await createWorker('tha+eng', 1, {
+            workerPath: '/tesseract/worker.min.js',
+            corePath: '/tesseract/',
+            langPath: 'https://tessdata.projectnaptha.com/4.0.0_best',
+            errorHandler: () => { /* suppress */ },
+          });
+        } catch {
+          ocrWorker = await createWorker('tha+eng', 1, {
+            workerPath: '/tesseract/worker.min.js',
+            corePath: '/tesseract/',
+            errorHandler: () => { /* suppress */ },
+          });
+        }
       }
       if (!engWorker) {
         try {
@@ -1949,27 +1980,6 @@ export async function convertPdfToExcel(
       }
 
       const isDigitalPage = !visibility.isInvisibleOcrLayer && digitalTokens.length >= 6;
-
-      // 0) โหมด AI Vision (Gemini): อ่านตารางด้วย AI Vision แม่นยำสูงเทียบเท่าการอ่านในแชต (รองรับทั้งไฟล์สแกนและดิจิทัล)
-      if (useGeminiAi && (ocrMode === 'ai' || !isDigitalPage)) {
-        onProgress?.(`กำลังถอดตารางด้วย AI Vision (Gemini) หน้า ${p}/${pageCount}…`);
-        const aiScale = Math.min(2.2, Math.max(1.5, 1800 / Math.max(1, pageW, pageH)));
-        const aiVp = page.getViewport({ scale: aiScale });
-        const aiCanvas = document.createElement('canvas');
-        aiCanvas.width = Math.max(1, Math.ceil(aiVp.width));
-        aiCanvas.height = Math.max(1, Math.ceil(aiVp.height));
-        const aiCtx = aiCanvas.getContext('2d', { willReadFrequently: true });
-        if (aiCtx) {
-          aiCtx.fillStyle = '#FFFFFF';
-          aiCtx.fillRect(0, 0, aiCanvas.width, aiCanvas.height);
-          await page.render({ canvasContext: aiCtx, viewport: aiVp }).promise;
-          const aiSheet = await extractPageWithGeminiVision(aiCanvas, apiKey, p);
-          usedGemini = true;
-          gridDetectedPages++;
-          pageSheets.push(aiSheet);
-          continue;
-        }
-      }
 
       // 2) เรนเดอร์หน้าเป็นภาพความละเอียดสูง + ปรับตรง (Auto-Deskew สำหรับหน้าสแกน) + หาเส้นกริดตาราง
       const renderScale = isDigitalPage
@@ -2140,6 +2150,11 @@ export async function convertPdfToExcel(
       : [{ name: 'Sheet1', docHeaders: [], tableHeaders: [['ไม่พบข้อความในเอกสาร']], dataRows: [], hasExplicitTotalRow: false, totalLabel: 'รวม' }];
   }
 
+  // รวมชื่อบริษัท/รายการที่ซ้ำกันในตารางเดียวกันให้สะกดตรงกันอัตโนมัติ (แก้คำเพี้ยนเล็กน้อยจาก OCR)
+  for (const sh of finalSheets) {
+    consolidateRepeatedTextColumns(sh.tableHeaders, sh.dataRows);
+  }
+
   onProgress?.('กำลังสร้างไฟล์ Excel (.xlsx) พร้อมจัดรูปแบบและสูตรคำนวณ…');
   const { blob, columnTotals } = await buildStyledExcelWorkbook(finalSheets, { autoSum });
   const totalDataRows = finalSheets.reduce((s, sh) => s + sh.dataRows.length, 0);
@@ -2152,7 +2167,7 @@ export async function convertPdfToExcel(
       sheetCount: finalSheets.length,
       dataRowCount: totalDataRows,
       colCount: maxCols,
-      engineUsed: usedGemini ? 'gemini_ai' : usedDigital && usedOcr ? 'hybrid' : usedOcr ? 'ocr' : 'digital',
+      engineUsed: usedDigital && usedOcr ? 'hybrid' : usedOcr ? 'ocr' : 'digital',
       gridDetectedPages,
       columnTotals,
     },
