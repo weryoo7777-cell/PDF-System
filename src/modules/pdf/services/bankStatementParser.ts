@@ -552,7 +552,7 @@ const isSummaryOrHeaderRow = (text: string): boolean => {
   const t = text.trim();
   if (!t) return true;
   if (/^(?:date|trans(?:action)?\s*date|วันที่|ว\.ด\.ป)/i.test(t)) return true;
-  if (/(?:brought\s*forward|carried\s*forward|balance\s*b\/f|balance\s*c\/f|beginning\s*balance|ending\s*balance|total\s*(?:debit|credit|withdrawal|deposit|items|transactions)|ยอดยกมา|ยอดยกไป|รวมรายการ|รวมยอด(?:ถอน|ฝาก)|สรุปรายการ)/i.test(t)) {
+  if (/(?:brought\s*forward|carried\s*forward|balance\s*b\/f|balance\s*c\/f|\bb\/f\b|\bc\/f\b|beginning\s*balance|ending\s*balance|total\s*(?:debit|credit|withdrawal|deposit|items|transactions)|ยอดยกมา|ยอดยกไป|รวมรายการ|รวมยอด(?:ถอน|ฝาก)|สรุปรายการ)/i.test(t)) {
     return true;
   }
   return false;
@@ -1004,6 +1004,17 @@ function clusterAndStitchCellsToPageRows(cells: TextCell[], pageNum: number): Pa
       } else if (gap <= 6 && /^[+-]$/.test(prev.text) && /^\d/.test(cur.text)) {
         prev.text += cur.text;
         prev.xEnd = Math.max(prev.xEnd, cur.xEnd);
+      } else if (gap <= 7 && /\d[,.]$/.test(prev.text) && /^\d/.test(cur.text)) {
+        // รวมเลขที่ถูกแบ่งตรงจุลภาค/จุดทศนิยมจากฟอนต์ดอตเมทริกซ์ เช่น "1," + "017,935.34" → "1,017,935.34"
+        prev.text += cur.text;
+        prev.xEnd = Math.max(prev.xEnd, cur.xEnd);
+      } else if (gap <= 7 && /\d$/.test(prev.text) && /^[,.]\d/.test(cur.text)) {
+        prev.text += cur.text;
+        prev.xEnd = Math.max(prev.xEnd, cur.xEnd);
+      } else if (gap <= 6 && /\.\d{2}$/.test(prev.text) && /^[+-]$/.test(cur.text)) {
+        // รวมเครื่องหมาย +/- ท้ายยอดเงินของ BAY เช่น "35,000.00" + "+" → "35,000.00+"
+        prev.text += cur.text;
+        prev.xEnd = Math.max(prev.xEnd, cur.xEnd);
       } else if (gap <= 5 && /^[,.\-/:]$/.test(cur.text)) {
         prev.text += cur.text;
         prev.xEnd = Math.max(prev.xEnd, cur.xEnd);
@@ -1145,7 +1156,7 @@ async function ocrCanvasToPageRows(
   return clusterAndStitchCellsToPageRows(cells, pageNum);
 }
 
-/** เรนเดอร์หน้า PDF พร้อมเร่งความคมชัดพื้นขาว (สำหรับภาพสแกนดอตเมทริกซ์) */
+/** เรนเดอร์หน้า PDF แบบคมชัดคงเส้น anti-aliasing เดิม (ห้ามทำ binarization แรงเพราะจะทำให้ตัวเลขดอตเมทริกซ์ขาด!) */
 async function renderPageForFastOcr(doc: any, pageNum: number, scale: number): Promise<HTMLCanvasElement | null> {
   const page = await doc.getPage(pageNum);
   const vp = page.getViewport({ scale });
@@ -1157,18 +1168,6 @@ async function renderPageForFastOcr(doc: any, pageNum: number, scale: number): P
   ctx.fillStyle = '#FFFFFF';
   ctx.fillRect(0, 0, canvas.width, canvas.height);
   await page.render({ canvasContext: ctx, viewport: vp }).promise;
-
-  // ปรับเป็นขาวดำคมชัดแบบเร็ว (ลบเงาพื้นหลังเทา และทำให้ตัวอักษรดอตเมทริกซ์อ่านง่ายและเร็วขึ้น)
-  const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
-  const d = img.data;
-  for (let i = 0; i < d.length; i += 4) {
-    const lum = (d[i] * 77 + d[i + 1] * 150 + d[i + 2] * 29) >> 8;
-    const v = lum >= 225 ? 255 : lum <= 90 ? 0 : Math.min(255, Math.max(0, Math.round(((lum - 90) * 255) / 135)));
-    d[i] = v;
-    d[i + 1] = v;
-    d[i + 2] = v;
-  }
-  ctx.putImageData(img, 0, 0);
   return canvas;
 }
 
@@ -1213,7 +1212,7 @@ async function ocrScannedPdfPagesToRows(
   const createWorker = tesseractMod.createWorker || tesseractMod.default?.createWorker;
   if (!createWorker) return [];
 
-  const ocrScale = 1.75;
+  const ocrScale = 2.2;
   const hwCores = typeof navigator !== 'undefined' && navigator.hardwareConcurrency ? navigator.hardwareConcurrency : 4;
   const poolSize = Math.min(totalPages, Math.min(4, Math.max(2, hwCores - 1)));
   const workers: any[] = [];
