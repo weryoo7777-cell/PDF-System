@@ -288,11 +288,24 @@ function normalizeYear(rawYear: string): string {
 
 /** แยกวันที่จากต้นบรรทัด (รองรับ DD/MM/YYYY, DD-MM-YY, DD.MM.YYYY, 6 หลัก DDMMYY เช่น 141026, DD MMM YYYY, ไทย DD ม.ค. 68) และแปลงเป็น DD/MM/YYYY */
 export function extractDateFromRow(text: string): { date: string; rest: string; matchEnd: number } | null {
-  const s = text.replace(/^[|.,:;'"\-_~`\s]+/, '').trim();
-  const fixD = (v: string) => v.replace(/[Oo]/g, '0').replace(/[Il]/g, '1');
+  const s = text.replace(/^[|.,:;'"\-_~`«»‘’“”()[\]=*+!?\s]+/, '').trim();
+  const fixD = (v: string) =>
+    v
+      .replace(/[OoQD]/g, '0')
+      .replace(/[Il|!]/g, '1')
+      .replace(/[Ss]/g, '5')
+      .replace(/B/g, '8')
+      .replace(/Z/g, '2');
+
+  const d0 = '[0-3OoQD1Il|!Z]';
+  const dAny = '[0-9OoQDIl|!SsBZ]';
+  const m0 = '[01OoQDIl|!]';
+  const sep = '[\\/\\-.|\\\\,:]';
 
   // 1) DD/MM/YYYY หรือ DD-MM-YYYY หรือ DD.MM.YYYY หรือ DD/MM/YY (รองรับเครื่องหมายคั่นเพี้ยนจาก OCR และเวลาติดกันเช่น 04/01/251539)
-  const mNum = s.match(/^(?:\d{1,4}\s+)?([0-3OoIl][0-9OoIl]|\d)[\/\-.|\\,:]([01OoIl][0-9OoIl]|\d)[\/\-.|\\,:]([0-9OoIl]{2,4})(?=\s|$|\d{2}:|\d{4}\b)/);
+  const mNum = s.match(
+    new RegExp(`^(?:\\d{1,4}\\s+)?(${d0}${dAny}|\\d)${sep}(${m0}${dAny}|\\d)${sep}(${dAny}{2,4})(?=[\\s.,;:)\\]]|$|\\d{2}:|\\d{4}\\b)`)
+  );
   if (mNum) {
     const dd = parseInt(fixD(mNum[1]), 10);
     const mm = parseInt(fixD(mNum[2]), 10);
@@ -300,11 +313,13 @@ export function extractDateFromRow(text: string): { date: string; rest: string; 
     const yyNum = parseInt(normalizeYear(yyRaw), 10);
     if (dd >= 1 && dd <= 31 && mm >= 1 && mm <= 12 && yyNum >= 1995 && yyNum <= 2035) {
       const date = `${String(dd).padStart(2, '0')}/${String(mm).padStart(2, '0')}/${yyNum}`;
-      return { date, rest: s.slice(mNum[0].length).trim(), matchEnd: mNum[0].length };
+      return { date, rest: s.slice(mNum[0].length).replace(/^[.,;:)\]]+/, '').trim(), matchEnd: mNum[0].length };
     }
   }
   // 1b) วันที่ 6 หลัก/8 หลักไม่มีเครื่องหมายคั่น หรือเครื่องหมายคั่นหลุด 1 ตัว (เช่น BAY รูปแบบใหม่ "141026", "151026", "14/1026", "1410/26", "14102026")
-  const mCompact = s.match(/^([0-3OoIl][0-9OoIl])[\/\-.]?([01OoIl][0-9OoIl])[\/\-.]?([0-9OoIl]{2}(?:[0-9OoIl]{2})?)(?=\s|$)/);
+  const mCompact = s.match(
+    new RegExp(`^(${d0}${dAny})[\\/\\-.]?(${m0}${dAny})[\\/\\-.]?(${dAny}{2}(?:${dAny}{2})?)(?=[\\s.,;:)\\]]|$)`)
+  );
   if (mCompact) {
     const dd = parseInt(fixD(mCompact[1]), 10);
     const mm = parseInt(fixD(mCompact[2]), 10);
@@ -312,18 +327,33 @@ export function extractDateFromRow(text: string): { date: string; rest: string; 
     const yyNum = parseInt(normalizeYear(yyRaw), 10);
     if (dd >= 1 && dd <= 31 && mm >= 1 && mm <= 12 && yyNum >= 2010 && yyNum <= 2035) {
       const date = `${String(dd).padStart(2, '0')}/${String(mm).padStart(2, '0')}/${yyNum}`;
-      return { date, rest: s.slice(mCompact[0].length).trim(), matchEnd: mCompact[0].length };
+      return { date, rest: s.slice(mCompact[0].length).replace(/^[.,;:)\]]+/, '').trim(), matchEnd: mCompact[0].length };
     }
   }
-  // 1c) กรณี OCR อ่านเครื่องหมาย "/" ใน DD/MM/YY เป็น "1", "I", "l" (เช่น "04101125" แทน "04/01/25")
-  const mSlashAsOne = s.match(/^([0-3OoIl][0-9OoIl])[1Il|]([01OoIl][0-9OoIl])[1Il|]([0-9OoIl]{2})(?=\s|$)/);
+  // 1c) กรณี OCR อ่านเครื่องหมาย "/" ใน DD/MM/YY เป็น "1", "I", "l", "|" (ทั้ง 2 ตัวหรือ 1 ตัว เช่น "04101125", "11/05125", "14105/25")
+  const mSlashAsOne = s.match(
+    new RegExp(`^(${d0}${dAny})[\\/\\-.1Il|](${m0}${dAny})[\\/\\-.1Il|](${dAny}{2})(?=[\\s.,;:)\\]]|$)`)
+  );
   if (mSlashAsOne) {
     const dd = parseInt(fixD(mSlashAsOne[1]), 10);
     const mm = parseInt(fixD(mSlashAsOne[2]), 10);
     const yyNum = parseInt(normalizeYear(fixD(mSlashAsOne[3])), 10);
     if (dd >= 1 && dd <= 31 && mm >= 1 && mm <= 12 && yyNum >= 2010 && yyNum <= 2035) {
       const date = `${String(dd).padStart(2, '0')}/${String(mm).padStart(2, '0')}/${yyNum}`;
-      return { date, rest: s.slice(mSlashAsOne[0].length).trim(), matchEnd: mSlashAsOne[0].length };
+      return { date, rest: s.slice(mSlashAsOne[0].length).replace(/^[.,;:)\]]+/, '').trim(), matchEnd: mSlashAsOne[0].length };
+    }
+  }
+  // 1d) กรณีวันที่ 6 หลักของ BAY มีช่องว่างหลุดด้านใน (เช่น "15 1026 1602 WN" หรือ "1510 26 1602 WN")
+  const mSplitCompact = s.match(
+    new RegExp(`^(${d0}${dAny})\\s?(${m0}${dAny})\\s?(${dAny}{2})(?=\\s+(?:1[1-9]\\d{2}|[0-2]\\d{3})\\b)`)
+  );
+  if (mSplitCompact) {
+    const dd = parseInt(fixD(mSplitCompact[1]), 10);
+    const mm = parseInt(fixD(mSplitCompact[2]), 10);
+    const yyNum = parseInt(normalizeYear(fixD(mSplitCompact[3])), 10);
+    if (dd >= 1 && dd <= 31 && mm >= 1 && mm <= 12 && yyNum >= 2010 && yyNum <= 2035) {
+      const date = `${String(dd).padStart(2, '0')}/${String(mm).padStart(2, '0')}/${yyNum}`;
+      return { date, rest: s.slice(mSplitCompact[0].length).trim(), matchEnd: mSplitCompact[0].length };
     }
   }
   // 2) DD MMM YYYY / DD MMM YY (เช่น 22 Aug 2025, 05 JAN 26)
@@ -375,32 +405,67 @@ interface ParsedAmountToken {
 /** ดึงตัวเลขเงินทั้งหมดในแถว (พร้อมเครื่องหมาย +/- หรือ DR/CR และพิกัด X ของแต่ละจำนวนเงิน) */
 function extractAmountsFromRow(row: PageRow, dateEndX: number): ParsedAmountToken[] {
   const out: ParsedAmountToken[] = [];
-  // รูปแบบจำนวนเงิน: [-+]? 1,234.56 [+-–—]? หรือกรณีคอมม่าหลักพันจางหาย (เช่น 5761,564.32, 1,052935.34) หรือ 1,234.56 DR/CR
-  // ป้องกันการเผลอจับวันที่แบบจุด (04.01.25) ด้วย (?<![\d.,/-]) และ (?![\d]|[.,]\d)
-  const amtPattern = /(?<![\d.,/-])([+\-–—]?\s?\d+(?:[,.]\d{3,6})*[.,]\s?\d{2})(\s?[+\-–—](?!\s?\d)|(?:\s*(?:DR|CR)))?(?![\d]|[.,]\d)/gi;
+  // รูปแบบจำนวนเงิน:
+  // 1) ปกติ: [-+]? 1,234.56 [+-–—]? หรือคอมม่าจาง (5761,564.32) หรือ DR/CR
+  // 2) จุดทศนิยมจางเป็นช่องว่างพร้อมเครื่องหมาย +/- (เช่น "846 00-", "1,750 00-", "250,000 00+")
+  // 3) จุดทศนิยมจางเป็นช่องว่างในยอดหลักพันขึ้นไปที่มีจุลภาค (เช่น "589,511 76", "4,630,627 38")
+  // ป้องกันการจับวันที่แบบจุด (04.01.25) ด้วย (?<!\d[.,/-])(?<![\d/]) แต่ยังคงจับ .669,050.00- ได้หากมีจุดขยะนำหน้า
+  const amtPattern =
+    /(?<!\d[.,/-])(?<![\d/])(?:([+\-–—]?\s?\d+(?:[,.]\d{3,6})*[.,]\s?\d{2})(\s?[+\-–—](?!\s?\d)|(?:\s*(?:DR|CR)))?|([+\-–—]?\d{1,3}(?:[,.]\d{3})*)\s+(\d{2})(\s?[+\-–—](?!\s?\d))|(\d{1,3}(?:,\d{3})+)\s+(\d{2})(?=\s|$))(?![\d]|[.,]\d)/gi;
 
   for (const cell of row.cells) {
     if (dateEndX > 0 && cell.xEnd <= dateEndX + 0.5) continue;
-    // แก้ตัว O/o ที่ OCR อ่านเพี้ยนจากเลข 0 เฉพาะ token ที่เป็นรูปแบบยอดเงินชัดเจนเท่านั้น (เช่น 2,149.OO- → 2,149.00-)
-    const normalizedCellText = cell.text.replace(
-      /(?<![A-Za-z0-9])([+\-–—]?[0-9Oo]+(?:[,.][0-9Oo]{3,6})*[.,][0-9Oo]{2}[+\-–—]?)(?![A-Za-z0-9])/g,
-      tok => (/\d.*\d/.test(tok) ? tok.replace(/[Oo]/g, '0') : tok)
-    );
+    // แก้ตัวอักษรที่ OCR อ่านเพี้ยนจากตัวเลขเฉพาะ token ที่เป็นรูปแบบยอดเงินชัดเจนเท่านั้น
+    // (เช่น 2,149.OO- → 2,149.00-, 589,5ll.76 → 589,511.76, 669,0S0.00- → 669,050.00-, 223.3B- → 223.38-, 669'050:00- → 669,050.00-)
+    const normalizedCellText = cell.text
+      .replace(/(?<=\d)['`](?=\d{3}[.,:]\d{2})/g, ',')
+      .replace(/(?<=\d,\d{3})[:;](?=\d{2}(?:\s?[+\-–—]|\s|$))/g, '.')
+      .replace(/(?<=\d)[:;](?=\d{2}\s?[+\-–—])/g, '.')
+      .replace(
+        /(?<![A-Za-z0-9])([+\-–—]?[0-9OoIlSsB]+(?:[,.][0-9OoIlSsB]{3,6})*[.,][0-9OoIlSsB]{2}[+\-–—]?)(?![A-Za-z0-9])/g,
+        tok => {
+          const digitCount = (tok.match(/\d/g) || []).length;
+          if (digitCount < 2) return tok;
+          return tok
+            .replace(/[Oo]/g, '0')
+            .replace(/[Il]/g, '1')
+            .replace(/[Ss]/g, '5')
+            .replace(/B/g, '8');
+        }
+      );
     let m: RegExpExecArray | null;
     amtPattern.lastIndex = 0;
     while ((m = amtPattern.exec(normalizedCellText)) !== null) {
-      const rawToken = m[1].replace(/\s+/g, '');
-      // แยกส่วนจำนวนเต็มกับทศนิยม 2 ตำแหน่งท้าย (รองรับกรณี OCR อ่านจุดเป็นคอมม่า หรือคอมม่าเป็นจุด)
-      const signPrefix = /^[\-–—]/.test(rawToken) ? '-' : rawToken.startsWith('+') ? '+' : '';
-      const unsigned = rawToken.replace(/^[+\-–—]/, '');
-      const decSepIdx = unsigned.length - 3;
-      if (decSepIdx < 1 || (unsigned[decSepIdx] !== '.' && unsigned[decSepIdx] !== ',')) continue;
-      const intPart = unsigned.slice(0, decSepIdx).replace(/[,.]/g, '');
-      const decPart = unsigned.slice(decSepIdx + 1);
+      let signPrefix = '';
+      let intPart = '';
+      let decPart = '';
+      let suffix = '';
+
+      if (m[1]) {
+        const rawToken = m[1].replace(/\s+/g, '');
+        signPrefix = /^[\-–—]/.test(rawToken) ? '-' : rawToken.startsWith('+') ? '+' : '';
+        const unsigned = rawToken.replace(/^[+\-–—]/, '');
+        const decSepIdx = unsigned.length - 3;
+        if (decSepIdx < 1 || (unsigned[decSepIdx] !== '.' && unsigned[decSepIdx] !== ',')) continue;
+        intPart = unsigned.slice(0, decSepIdx).replace(/[,.]/g, '');
+        decPart = unsigned.slice(decSepIdx + 1);
+        suffix = (m[2] || '').trim().toUpperCase();
+      } else if (m[3] && m[4]) {
+        const rawInt = m[3].replace(/\s+/g, '');
+        signPrefix = /^[\-–—]/.test(rawInt) ? '-' : rawInt.startsWith('+') ? '+' : '';
+        intPart = rawInt.replace(/^[+\-–—]/, '').replace(/[,.]/g, '');
+        decPart = m[4];
+        suffix = (m[5] || '').trim().toUpperCase();
+      } else if (m[6] && m[7]) {
+        intPart = m[6].replace(/[,.]/g, '');
+        decPart = m[7];
+      } else {
+        continue;
+      }
+
       if (!/^\d+$/.test(intPart) || !/^\d{2}$/.test(decPart)) continue;
       const val = parseFloat(`${intPart}.${decPart}`);
       if (!Number.isFinite(val)) continue;
-      const suffix = (m[2] || '').trim().toUpperCase();
       let signedHint: 'debit' | 'credit' | null = null;
       if (signPrefix === '-' || suffix === '-' || suffix === '–' || suffix === '—' || suffix === 'DR') signedHint = 'debit';
       else if (signPrefix === '+' || suffix === '+' || suffix === 'CR') signedHint = 'credit';
@@ -471,49 +536,92 @@ function extractAccountInfo(
   const page1Text = page1Rows.map(r => r.text).join('\n');
   const fullTopText = rows.slice(0, 80).map(r => r.text).join('\n');
 
+  // รวบรวมแถวส่วนหัว (15 แถวแรกของหน้า 1..5 และ 2 หน้าสุดท้าย) เพื่อป้องกันกรณีหน้า 1 สแกนไม่ชัดแต่หน้าอื่นชัด
+  const headerRows: PageRow[] = [];
+  const pagesToInspect = new Set<number>();
+  for (let p = 1; p <= Math.min(totalPages, 5); p++) pagesToInspect.add(p);
+  if (totalPages > 5) {
+    pagesToInspect.add(totalPages - 1);
+    pagesToInspect.add(totalPages);
+  }
+  const perPageCount = new Map<number, number>();
+  for (const r of rows) {
+    if (!pagesToInspect.has(r.page)) continue;
+    const cnt = perPageCount.get(r.page) || 0;
+    if (cnt >= 15) continue;
+    perPageCount.set(r.page, cnt + 1);
+    headerRows.push(r);
+  }
+  const headerText = headerRows.map(r => r.text).join('\n');
+
   // 1) เลขที่บัญชี
   const accLabeled =
-    page1Text.match(/(?:Account\s*(?:Number|No\.?)|A\/C\s*No\.?|เลขที่บัญชี|เลขบัญชี)\s*[:.]?\s*([0-9Xx*]{3}[-\s][0-9Xx*]{1,2}[-\s][0-9Xx*]{4,6}[-\s][0-9Xx*]{1}|[0-9Xx*]{3}-[0-9Xx*]{6}-[0-9Xx*]{1}|[0-9]{10,12})/i)
+    page1Text.match(/(?:Account\s*(?:Number|No\.?)|A\/C\s*No\.?|เลขที่บัญชี|เลขบัญชี)\s*[:.]?\s*([0-9Xx*]{3}\s*[-\s]\s*[0-9Xx*]{1,2}\s*[-\s]\s*[0-9Xx*]{4,6}\s*[-\s]\s*[0-9Xx*]{1}|[0-9Xx*]{3}-[0-9Xx*]{6}-[0-9Xx*]{1}|[0-9]{10,12})/i)
     || fullTopText.match(/\b(\d{3}-\d{1}-\d{5}-\d{1})\b/)
     || fullTopText.match(/\b(\d{3}-\d{6}-\d{1})\b/)
-    || fullTopText.match(/\b(\d{3}-\d{1}-\d{4}-\d{2})\b/);
+    || fullTopText.match(/\b(\d{3}-\d{1}-\d{4}-\d{2})\b/)
+    || headerText.match(/(?:A\/C\s*NO\.?|ACCOUNT-?NO\.?)\s*[:.]?\s*(\d{3}\s*-\s*\d{1}\s*-\s*\d{5}\s*-\s*\d{1})/i);
   const account_no = accLabeled ? accLabeled[1].replace(/\s+/g, '') : '-';
 
-  // 2) สาขา (รองรับทั้งป้าย "Branch:" และรูปแบบกรุงศรี เช่น "LOTUS'S PATTAYA (NORTH) (0464)")
+  // รหัสสาขา 4 หลักจากหัวเอกสาร เช่น "BR.0464-F3" หรือ "A/C BR. : 0464"
+  const mBrCode =
+    headerText.match(/\bA\/C\s*BR\.?\s*[:.]?\s*0?(\d{3,4})\b/i)
+    || headerText.match(/\bBR\.?\s*[:.]?\s*(\d{4})(?:-[A-Z0-9]+)?\b/i);
+  const branchCode = mBrCode ? mBrCode[1].padStart(4, '0') : '';
+
+  // 2) สาขา (รองรับทั้งป้าย "Branch: ...", รูปแบบลงท้ายด้วย BRANCH เช่น "LOTUS'S PATTAYA (NORTH) BRANCH", และรหัสในวงเล็บ "(0464)")
   let branch = '';
-  for (let i = 0; i < Math.min(45, page1Rows.length); i++) {
-    const r = page1Rows[i];
-    const m = r.text.match(/(?:Branch(?:\s*Name)?|สาขา(?:เจ้าของบัญชี)?)\s*[:.]?\s*(.+)/i);
-    if (m && m[1]) {
-      const val = m[1]
-        .replace(/(?:Account\s*(?:No|Number|Type)|Currency|Statement|Period|Page|เลขที่บัญชี|ประเภทบัญชี|สกุลเงิน|หน้า)\b.*$/i, '')
-        .trim();
-      if (val.length >= 2 && val.length <= 80 && !/^[-:]+$/.test(val)) {
+  for (const r of headerRows) {
+    if (extractDateFromRow(r.text)) continue;
+    const cleanedLine = r.text
+      .replace(/(?:REPORT-?NO\.?\s*\S+|BANK\s+OF\s+AYUDHYA[,\s]*LTD\.?)/gi, ' ')
+      .replace(/(?:PAGE-?NO\.?|Account\s*(?:No|Number|Type)|Currency|Statement|Period|Page|เลขที่บัญชี|ประเภทบัญชี|สกุลเงิน|หน้า)\b.*$/i, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!cleanedLine) continue;
+
+    // 2a) ชื่อสาขาที่ลงท้ายด้วยคำว่า BRANCH (แบบฟอร์มกรุงศรี BAY: "LOTUS'S PATTAYA (NORTH) BRANCH")
+    const mSuffixBranch = cleanedLine.match(/^([A-Z0-9ก-๛][A-Z0-9ก-๛\s'.,\-()/]{2,65}?)\s+BRANCH\b/i);
+    if (mSuffixBranch && mSuffixBranch[1] && !/^(?:SAVINGS|CURRENT|STATEMENT|ACCOUNT)$/i.test(mSuffixBranch[1].trim())) {
+      branch = mSuffixBranch[1].replace(/^[:.\-\s]+/, '').trim();
+      break;
+    }
+
+    // 2b) ป้ายนำหน้า "Branch: ..." หรือ "สาขา: ..."
+    const mPrefixBranch = cleanedLine.match(/(?:Branch(?:\s*Name)?|สาขา(?:เจ้าของบัญชี)?)\s*[:.]?\s*(.+)/i);
+    if (mPrefixBranch && mPrefixBranch[1]) {
+      const val = mPrefixBranch[1].trim();
+      if (val.length >= 2 && val.length <= 80 && !/^[-:]+$/.test(val) && !/^\d{1,3}$/.test(val)) {
         branch = val;
         break;
       }
     }
-    // รูปแบบกรุงศรี (BAY): ชื่อสาขาภาษาอังกฤษ/ไทย ตามด้วยรหัสสาขา 4 หลักในวงเล็บ เช่น LOTUS'S PATTAYA (NORTH) (0464)
-    if (!extractDateFromRow(r.text)) {
-      const mBayBr = r.text.match(/([A-Z0-9ก-๛][A-Z0-9ก-๛\s'.,\-()/]{2,60}\(\s*0?\d{3,4}\s*\))/);
-      if (mBayBr && !/TEL|FAX|PHONE|PAGE|ACCOUNT/i.test(mBayBr[1])) {
-        branch = mBayBr[1].replace(/^(?:BRANCH|สาขา)\s*[:.]?\s*/i, '').trim();
-        break;
-      }
+
+    // 2c) รูปแบบกรุงศรี (BAY) ที่มีรหัสสาขาในวงเล็บ เช่น LOTUS'S PATTAYA (NORTH) (0464)
+    const mBayBr = cleanedLine.match(/([A-Z0-9ก-๛][A-Z0-9ก-๛\s'.,\-()/]{2,60}\(\s*0?\d{3,4}\s*\))/);
+    if (mBayBr && !/TEL|FAX|PHONE|PAGE|ACCOUNT/i.test(mBayBr[1])) {
+      branch = mBayBr[1].replace(/^(?:BRANCH|สาขา)\s*[:.]?\s*/i, '').trim();
+      break;
     }
   }
+  if (branch && branchCode && !branch.includes(branchCode)) {
+    branch = `${branch} (${branchCode})`;
+  } else if (!branch && branchCode) {
+    branch = `(${branchCode})`;
+  }
 
-  // 3) ชื่อบัญชี
+  // 3) ชื่อบัญชี (ตรวจทั้งป้ายชัดเจน เช่น "NAME : MISS LING ZHANG" และหัวจดหมายบุคคล/นิติบุคคลข้ามหน้า)
   let account_name = '';
-  for (let i = 0; i < Math.min(45, page1Rows.length); i++) {
-    const r = page1Rows[i];
-    const m = r.text.match(/(?:Account\s*Name|Customer\s*Name|ชื่อบัญชี|ชื่อ-สกุล)\s*[:.]?\s*(.*)/i);
+  for (let i = 0; i < headerRows.length; i++) {
+    const r = headerRows[i];
+    if (extractDateFromRow(r.text)) continue;
+    const m = r.text.match(/(?:Account\s*Name|Customer\s*Name|\bName|ชื่อบัญชี|ชื่อ-สกุล)\s*[:.]\s*(.*)/i);
     if (m) {
       let val = (m[1] || '')
-        .replace(/(?:Account\s*(?:No|Number|Type)|Branch|Currency|Statement|Period|Page|เลขที่บัญชี|สาขา|ประเภทบัญชี|หน้า)\b.*$/i, '')
+        .replace(/(?:Account\s*(?:No|Number|Type)|A\/C\s*(?:No|BR)|Branch|Currency|Statement|Period|Page|DATE|TIME|เลขที่บัญชี|สาขา|ประเภทบัญชี|หน้า)\b.*$/i, '')
         .trim();
-      if (!val && i + 1 < page1Rows.length && !extractDateFromRow(page1Rows[i + 1].text)) {
-        val = page1Rows[i + 1].text.replace(/(?:Account\s*(?:No|Number)|Branch|Page).*$/i, '').trim();
+      if (!val && i + 1 < headerRows.length && headerRows[i + 1].page === r.page && !extractDateFromRow(headerRows[i + 1].text)) {
+        val = headerRows[i + 1].text.replace(/(?:Account\s*(?:No|Number)|Branch|Page).*$/i, '').trim();
       }
       if (val.length >= 2 && val.length <= 100 && !/^[-:]+$/.test(val)) {
         account_name = val;
@@ -523,14 +631,18 @@ function extractAccountInfo(
   }
   // Fallback ชื่อบัญชีแบบหัวจดหมาย (เช่น MISS LING ZHANG / MR. ... / บริษัท ... จำกัด)
   if (!account_name) {
-    for (const r of page1Rows.slice(0, 40)) {
+    for (const r of headerRows) {
+      if (extractDateFromRow(r.text)) continue;
       const t = r.text
-        .replace(/(?:Account\s*(?:No|Number|Type)|A\/C\s*No|Statement|Branch|Page|Currency|Period|เลขที่บัญชี|สาขา|ประเภทบัญชี|หน้า)\b.*$/i, '')
+        .replace(/(?:Account\s*(?:No|Number|Type)|A\/C\s*No|SAVINGS\s+STATEMENT|Statement|Branch|Page|Currency|Period|REPORT-?NO|เลขที่บัญชี|สาขา|ประเภทบัญชี|หน้า)\b.*$/i, '')
         .trim();
-      if (!t || extractDateFromRow(t)) continue;
-      const mPerson = t.match(/\b((?:MR\.?|MRS\.?|MISS|MS\.?|DR\.?)\s+[A-Z][A-Za-z\s.'-]{2,55})/);
+      if (!t) continue;
+      const mPerson = t.match(/\b((?:M[I1l]SS|MR\.?|MRS\.?|MS\.?|DR\.?)\s+[A-Z][A-Za-z\s.'-]{2,55})/);
       if (mPerson) {
-        account_name = mPerson[1].trim();
+        account_name = mPerson[1]
+          .replace(/^M[1l]SS\b/, 'MISS')
+          .replace(/\s+/g, ' ')
+          .trim();
         break;
       }
       const mThaiCo = t.match(/((?:บริษัท|ห้างหุ้นส่วนจำกัด|บจก\.|หจก\.|นาย|นางสาว|นาง)\s+[^\d]{3,65})/);
@@ -590,6 +702,405 @@ const isSummaryOrHeaderRow = (text: string): boolean => {
   return false;
 };
 
+/** ระยะ Levenshtein ระหว่างตัวเลขทศนิยม 2 ตำแหน่ง (ใช้แยก OCR เพี้ยน 1 หลักออกจากกรณีแถวหาย) */
+export function ocrDigitEditDistance(a: number, b: number): number {
+  const sa = Math.abs(round2(a)).toFixed(2);
+  const sb = Math.abs(round2(b)).toFixed(2);
+  if (sa === sb) return 0;
+  const la = sa.length;
+  const lb = sb.length;
+  if (Math.abs(la - lb) > 2) return Math.abs(la - lb);
+
+  const dp = new Int32Array(lb + 1);
+  for (let j = 0; j <= lb; j++) dp[j] = j;
+  for (let i = 1; i <= la; i++) {
+    let prev = dp[0];
+    dp[0] = i;
+    for (let j = 1; j <= lb; j++) {
+      const tmp = dp[j];
+      const cost = sa[i - 1] === sb[j - 1] ? 0 : 1;
+      dp[j] = Math.min(dp[j] + 1, dp[j - 1] + 1, prev + cost);
+      prev = tmp;
+    }
+  }
+  return dp[lb];
+}
+
+const daysInCalendarMonth = (year: number, month: number): number =>
+  new Date(Date.UTC(year, month, 0)).getUTCDate();
+
+/**
+ * ซ่อมปี/เดือน/วันที่ที่ OCR อ่านเพี้ยน (เช่น 2005 แทน 2025, 2026 หลุดแทรกกลางปี 2025, เดือน 08 แทรกกลางเดือน 03)
+ * ด้วยอัลกอริทึม Longest Non-Decreasing Subsequence (LNDS) บนลำดับปี-เดือนจริงของสเตทเมนต์
+ */
+export function repairStatementDates(transactions: BankTransaction[]): void {
+  const n = transactions.length;
+  if (n < 4) return;
+
+  interface ParsedDateParts {
+    day: number;
+    month: number;
+    year: number;
+    ym: number; // year * 12 + (month - 1)
+  }
+
+  const parsed: Array<ParsedDateParts | null> = transactions.map(tx => {
+    const m = String(tx.date || '').match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+    if (!m) return null;
+    const day = parseInt(m[1], 10);
+    const month = parseInt(m[2], 10);
+    const year = parseInt(m[3], 10);
+    if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+    return { day, month, year, ym: year * 12 + (month - 1) };
+  });
+
+  const validYears = parsed.filter((p): p is ParsedDateParts => p !== null).map(p => p.year).sort((a, b) => a - b);
+  if (validYears.length < 4) return;
+  const medianYear = validYears[Math.floor(validYears.length / 2)];
+
+  // หา LNDS ของค่า ym (รองรับทั้งเรียงเก่า→ใหม่ และใหม่→เก่า) โดยคัดปีที่หลุดจาก median เกิน 3 ปีออกก่อน
+  const computeSpine = (descending: boolean): { length: number; onSpine: boolean[] } => {
+    const tailVals: number[] = [];
+    const tailIdx: number[] = [];
+    const prevIdx = new Int32Array(n).fill(-1);
+
+    for (let i = 0; i < n; i++) {
+      const p = parsed[i];
+      if (!p || Math.abs(p.year - medianYear) > 3) continue;
+      const val = descending ? -p.ym : p.ym;
+
+      // upper_bound เพื่อหาตำแหน่งแทรกสำหรับลำดับไม่ลดลง (non-decreasing)
+      let lo = 0;
+      let hi = tailVals.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (tailVals[mid] <= val) lo = mid + 1;
+        else hi = mid;
+      }
+      tailVals[lo] = val;
+      tailIdx[lo] = i;
+      if (lo > 0) prevIdx[i] = tailIdx[lo - 1];
+    }
+
+    const onSpine = new Array<boolean>(n).fill(false);
+    if (tailIdx.length > 0) {
+      let cur = tailIdx[tailIdx.length - 1];
+      while (cur !== -1) {
+        onSpine[cur] = true;
+        cur = prevIdx[cur];
+      }
+    }
+    return { length: tailIdx.length, onSpine };
+  };
+
+  const asc = computeSpine(false);
+  const desc = computeSpine(true);
+  const isDesc = desc.length > asc.length + 2;
+  const onSpine = isDesc ? desc.onSpine : asc.onSpine;
+  const spineLen = isDesc ? desc.length : asc.length;
+  if (spineLen < 3) return;
+
+  // เติมพิกัด spine ซ้าย/ขวาของทุกแถว
+  const leftSpineYM = new Int32Array(n).fill(-1);
+  const rightSpineYM = new Int32Array(n).fill(-1);
+  let lastYM = -1;
+  for (let i = 0; i < n; i++) {
+    if (onSpine[i] && parsed[i]) lastYM = parsed[i]!.ym;
+    leftSpineYM[i] = lastYM;
+  }
+  let nextYM = -1;
+  for (let i = n - 1; i >= 0; i--) {
+    if (onSpine[i] && parsed[i]) nextYM = parsed[i]!.ym;
+    rightSpineYM[i] = nextYM;
+  }
+
+  // ซ่อมแถวที่หลุดจากลำดับปี-เดือนจริง (off-spine)
+  for (let i = 0; i < n; i++) {
+    const p = parsed[i];
+    if (!p || onSpine[i]) continue;
+    const lYM = leftSpineYM[i];
+    const rYM = rightSpineYM[i];
+    let targetYM = p.ym;
+
+    if (lYM !== -1 && rYM !== -1) {
+      if (lYM === rYM) {
+        targetYM = lYM;
+      } else {
+        const minYM = Math.min(lYM, rYM);
+        const maxYM = Math.max(lYM, rYM);
+        const lYear = Math.floor(lYM / 12);
+        const rYear = Math.floor(rYM / 12);
+        const candL = lYear * 12 + (p.month - 1);
+        const candR = rYear * 12 + (p.month - 1);
+        const lMonth = (lYM % 12) + 1;
+        const rMonth = (rYM % 12) + 1;
+        if (candL >= minYM && candL <= maxYM) targetYM = candL;
+        else if (candR >= minYM && candR <= maxYM) targetYM = candR;
+        else if (p.month === lMonth) targetYM = lYM;
+        else if (p.month === rMonth) targetYM = rYM;
+        else targetYM = (!isDesc ? p.day >= 16 : p.day <= 15) ? lYM : rYM;
+      }
+    } else if (lYM !== -1) {
+      targetYM = lYM;
+    } else if (rYM !== -1) {
+      targetYM = rYM;
+    }
+
+    if (targetYM !== p.ym) {
+      const targetYear = Math.floor(targetYM / 12);
+      const targetMonth = (targetYM % 12) + 1;
+      const clampedDay = Math.min(p.day, daysInCalendarMonth(targetYear, targetMonth));
+      p.year = targetYear;
+      p.month = targetMonth;
+      p.day = clampedDay;
+      p.ym = targetYM;
+      transactions[i].date = `${String(clampedDay).padStart(2, '0')}/${String(targetMonth).padStart(2, '0')}/${targetYear}`;
+    }
+  }
+
+  // ซ่อมวันที่เพี้ยนโดดเดี่ยว 1 แถวเมื่อแถวก่อนหน้าและแถวถัดไปเป็นวันเดียวกันเป๊ะ (เช่น 09/05 → 05/05 → 09/05)
+  for (let i = 1; i < n - 1; i++) {
+    const prev = parsed[i - 1];
+    const cur = parsed[i];
+    const nxt = parsed[i + 1];
+    if (!prev || !cur || !nxt) continue;
+    if (prev.ym === nxt.ym && prev.day === nxt.day && cur.ym === prev.ym && cur.day !== prev.day) {
+      cur.day = prev.day;
+      transactions[i].date = transactions[i - 1].date;
+    }
+  }
+}
+
+/**
+ * ซ่อมตัวเลข Balance และ Amount ที่ OCR อ่านเพี้ยนเฉพาะจุด 1 หลัก หรือเลขนำหน้าจางเป็น 00.00-
+ * หลักความปลอดภัย:
+ * - ซ่อม Balance เฉพาะเมื่อ 3-Row Sandwich ตรงเป๊ะ OR edit distance = 1 จากแถวติดกันที่ยืนยันได้
+ * - ซ่อม Amount เฉพาะเมื่อ edit distance = 1 (เช่น 365,000→35,000, 2,844→4,844, 299→399, 603→403)
+ *   หรือเป็นแถวที่จำนวนเงินเป็น 0/ว่าง และทิศทางตรงกับ TRAN/MNE (ห้ามโปะยอดจากแถวที่หายเด็ดขาด!)
+ */
+function reconcileOcrAmountAndBalanceTypos(
+  transactions: BankTransaction[],
+  explicitBeginningBalance: number | null,
+  detectedCode: string,
+  balanceOnlyIndices: Set<number>
+): BankTransaction[] {
+  const n = transactions.length;
+  if (n === 0) return transactions;
+
+  const flowOf = (tx: BankTransaction) => round2((tx.credit || 0) - (tx.debit || 0));
+  const rawAmtOf = (tx: BankTransaction) => tx.credit || tx.debit || 0;
+  const knownDirOf = (tx: BankTransaction): 'debit' | 'credit' | null => {
+    if (tx.tran && BAY_TRAN_MAP[tx.tran]) return BAY_TRAN_MAP[tx.tran].dir;
+    if (tx.mne && MNE_DESC_MAP[tx.mne]?.dir) return MNE_DESC_MAP[tx.mne].dir!;
+    return null;
+  };
+  const applyAmount = (tx: BankTransaction, absAmt: number, dir: 'debit' | 'credit') => {
+    const val = round2(absAmt);
+    tx.debit = dir === 'debit' ? val : null;
+    tx.credit = dir === 'credit' ? val : null;
+    if (detectedCode === 'BAY') {
+      const resolved = resolveBayTranInfo(tx.tran || '', tx.mne || '', dir);
+      tx.mne = resolved.mne || tx.mne;
+      tx.description = resolved.desc;
+    }
+  };
+
+  const runExactSandwich = () => {
+    for (let i = 1; i < n - 1; i++) {
+      const prevBal = transactions[i - 1].balance;
+      const cur = transactions[i];
+      const nxt = transactions[i + 1];
+      if (rawAmtOf(cur) === 0 || rawAmtOf(nxt) === 0) continue;
+      const expectedCurBal = round2(prevBal + flowOf(cur));
+      if (
+        Math.abs(expectedCurBal - cur.balance) > 0.05 &&
+        Math.abs(round2(expectedCurBal + flowOf(nxt)) - nxt.balance) <= 0.02
+      ) {
+        cur.balance = expectedCurBal;
+      }
+    }
+  };
+
+  // Pass 1a: 3-Row Exact Balance Sandwich
+  runExactSandwich();
+
+  // Pass 1b: Forward Edit-Distance-1 Balance Repair (เช่น 5,704,128.35 → 5,704,126.35, 5,703,626.35 → 5,703,426.35)
+  for (let i = 0; i < n; i++) {
+    const prevBal = i === 0 ? explicitBeginningBalance : transactions[i - 1].balance;
+    if (prevBal === null) continue;
+    const cur = transactions[i];
+    const curAmt = rawAmtOf(cur);
+    if (curAmt === 0) continue;
+    // ห้ามแก้ balance ที่ตรงสมการกับแถวถัดไปอยู่แล้ว (แสดงว่า balance นี้ถูกต้อง 100%)
+    if (
+      i < n - 1 &&
+      rawAmtOf(transactions[i + 1]) > 0 &&
+      Math.abs(round2(cur.balance + flowOf(transactions[i + 1])) - transactions[i + 1].balance) <= 0.05
+    ) {
+      continue;
+    }
+    const expected = round2(prevBal + flowOf(cur));
+    if (Math.abs(expected - cur.balance) <= 0.05) continue;
+    if (ocrDigitEditDistance(cur.balance, expected) !== 1) continue;
+
+    // หากยอดรายการของแถวนี้เองเพี้ยน 1 หลักจาก |cur.balance - prevBal| ให้ปล่อย Pass 2 แก้ยอดรายการแทน
+    // ยกเว้นเมื่อ expected ทำให้แถวถัดไปตรงขึ้นอย่างชัดเจน (เช่น edit distance กับ nxt.balance ลดลงจริง เช่น #1265: 2 → 1)
+    const curDeltaAmt = Math.abs(round2(cur.balance - prevBal));
+    let strictlyImprovesNext = false;
+    if (i < n - 1 && rawAmtOf(transactions[i + 1]) > 0) {
+      const nxt = transactions[i + 1];
+      const edAfter = ocrDigitEditDistance(nxt.balance, round2(expected + flowOf(nxt)));
+      const edBefore = ocrDigitEditDistance(nxt.balance, round2(cur.balance + flowOf(nxt)));
+      strictlyImprovesNext = edAfter < edBefore && edAfter <= 1;
+    }
+    if (!strictlyImprovesNext && ocrDigitEditDistance(curAmt, curDeltaAmt) === 1) continue;
+
+    // ตรวจว่า prevBal น่าเชื่อถือ (แถวแรก หรือตรงกับแถวก่อนหน้า)
+    let prevTrustworthy = i === 0;
+    if (i === 1) {
+      prevTrustworthy = explicitBeginningBalance === null || Math.abs(round2(explicitBeginningBalance + flowOf(transactions[0])) - prevBal) <= 0.05;
+    } else if (i >= 2) {
+      prevTrustworthy = Math.abs(round2(transactions[i - 2].balance + flowOf(transactions[i - 1])) - prevBal) <= 0.05;
+    }
+    if (!prevTrustworthy) continue;
+
+    // ตรวจว่าเมื่อแก้แล้วสอดคล้องกับแถวถัดไปมากขึ้น (หรือเป็นแถวสุดท้าย)
+    let nextSupports = i === n - 1;
+    if (i < n - 1) {
+      const nxt = transactions[i + 1];
+      const nxtAmt = rawAmtOf(nxt);
+      if (nxtAmt > 0) {
+        const expNextBal = round2(expected + flowOf(nxt));
+        nextSupports =
+          Math.abs(expNextBal - nxt.balance) <= 0.05 ||
+          ocrDigitEditDistance(nxt.balance, expNextBal) === 1 ||
+          ocrDigitEditDistance(nxtAmt, Math.abs(round2(nxt.balance - expected))) === 1;
+      } else {
+        nextSupports = true;
+      }
+    }
+    if (nextSupports) {
+      cur.balance = expected;
+    }
+  }
+
+  // Pass 1c: Backward Edit-Distance-1 Balance Repair (เช่น 5,118,340.45 → 511,834.45, 5,700,047.25 → 5,700,047.35, 1,161,884.71 → 1,181,884.71)
+  for (let i = n - 2; i >= 0; i--) {
+    const cur = transactions[i];
+    const nxt = transactions[i + 1];
+    const nxtAmt = rawAmtOf(nxt);
+    if (nxtAmt === 0) continue;
+    const prevBal = i === 0 ? explicitBeginningBalance : transactions[i - 1].balance;
+    // ห้ามแก้ balance ที่ตรงสมการกับแถวก่อนหน้าอยู่แล้ว (แสดงว่า balance นี้ถูกต้อง 100% — จุดเพี้ยนอยู่ที่ยอดรายการของแถวถัดไปแทน)
+    if (
+      prevBal !== null &&
+      rawAmtOf(cur) > 0 &&
+      Math.abs(round2(prevBal + flowOf(cur)) - cur.balance) <= 0.05
+    ) {
+      continue;
+    }
+    const expectedFromNext = round2(nxt.balance - flowOf(nxt));
+    if (Math.abs(expectedFromNext - cur.balance) <= 0.05) continue;
+    if (ocrDigitEditDistance(cur.balance, expectedFromNext) !== 1) continue;
+
+    const curRaw = rawAmtOf(cur);
+    const curSupports =
+      curRaw === 0 ||
+      (prevBal !== null &&
+        (Math.abs(round2(prevBal + flowOf(cur)) - expectedFromNext) <= 0.05 ||
+          ocrDigitEditDistance(curRaw, Math.abs(round2(expectedFromNext - prevBal))) === 1));
+
+    // หากยอดรายการของแถวถัดไป (nxtAmt) เองเพี้ยน 1 หลักแบบจำนวนหลักเท่าเดิม (เช่น 603 → 403) ให้ปล่อย Pass 2 แก้ nxtAmt แทน
+    // เว้นแต่ curSupports จะยืนยันว่า cur.balance ผิดจริง หรือการแก้ balance เป็นแค่แก้ 1 หลักเท่าเดิมแต่ nxtAmt ต้องเพิ่ม/ลดหลัก
+    const exactPrevMatch =
+      prevBal !== null && curRaw > 0 && Math.abs(round2(prevBal + flowOf(cur)) - expectedFromNext) <= 0.02;
+    const nxtDeltaAmt = Math.abs(round2(nxt.balance - cur.balance));
+    const nxtAmtSameLenTypo =
+      ocrDigitEditDistance(nxtAmt, nxtDeltaAmt) === 1 &&
+      Math.abs(round2(nxtAmt)).toFixed(2).length === Math.abs(round2(nxtDeltaAmt)).toFixed(2).length;
+    if (!exactPrevMatch && nxtAmtSameLenTypo) {
+      continue;
+    }
+
+    const nxtTrustworthy =
+      i + 1 === n - 1 ||
+      (rawAmtOf(transactions[i + 2]) > 0 &&
+        Math.abs(round2(nxt.balance + flowOf(transactions[i + 2])) - transactions[i + 2].balance) <= 0.05);
+    const isLargeBalanceSpike = Math.abs(expectedFromNext - cur.balance) >= 5000;
+
+    if (curSupports || (nxtTrustworthy && isLargeBalanceSpike)) {
+      cur.balance = expectedFromNext;
+    }
+  }
+
+  // Pass 2: ซ่อมจำนวนเงินที่ว่าง (00.00- / 0,000.00- / balance-only) และซ่อมจำนวนเงินที่ OCR อ่านเพี้ยน 1 หลัก
+  for (let i = 0; i < n; i++) {
+    const prevBal = i === 0 ? explicitBeginningBalance : transactions[i - 1].balance;
+    if (prevBal === null) continue;
+    const cur = transactions[i];
+    const delta = round2(cur.balance - prevBal);
+    const absDelta = round2(Math.abs(delta));
+    if (absDelta <= 0.005) continue;
+
+    const deltaDir: 'debit' | 'credit' = delta > 0 ? 'credit' : 'debit';
+    const knownDir = knownDirOf(cur);
+    const rawAmt = rawAmtOf(cur);
+
+    const nextVerified =
+      i === n - 1 ||
+      (rawAmtOf(transactions[i + 1]) > 0 &&
+        Math.abs(round2(cur.balance + flowOf(transactions[i + 1])) - transactions[i + 1].balance) <= 0.05);
+    const prevVerified =
+      i === 0 ||
+      (i === 1
+        ? explicitBeginningBalance === null || Math.abs(round2(explicitBeginningBalance + flowOf(transactions[0])) - prevBal) <= 0.05
+        : Math.abs(round2(transactions[i - 2].balance + flowOf(transactions[i - 1])) - prevBal) <= 0.05);
+
+    if (rawAmt === 0) {
+      // แถวที่ยอดเงินเป็น 0/ว่าง (เช่น "400.00-" อ่านเป็น "00.00-", "40,000.00-" อ่านเป็น "0,000.00-", หรือแถวที่พบเฉพาะ Balance)
+      if (knownDir && knownDir !== deltaDir) continue;
+      const isBalOnly = balanceOnlyIndices.has(i);
+      const safeToFill = isBalOnly
+        ? nextVerified && prevVerified && absDelta <= 50_000_000
+        : (nextVerified || prevVerified) && absDelta <= 50_000_000;
+      if (safeToFill) {
+        applyAmount(cur, absDelta, deltaDir);
+      }
+      continue;
+    }
+
+    // แถวที่มียอดเงินอยู่แล้ว: ตรวจว่าตรงสมการหรือไม่ ถ้าไม่ตรง ซ่อมเฉพาะเมื่อ edit distance = 1 เท่านั้น!
+    if (Math.abs(round2(prevBal + flowOf(cur)) - cur.balance) <= 0.05) continue;
+    if (ocrDigitEditDistance(rawAmt, absDelta) !== 1) continue;
+
+    const rawDir: 'debit' | 'credit' = cur.credit ? 'credit' : 'debit';
+    const dirConsistent = deltaDir === rawDir || (knownDir !== null && knownDir === deltaDir);
+    if (!dirConsistent) continue;
+    if (rawAmt < 10 && !nextVerified) continue;
+
+    applyAmount(cur, absDelta, deltaDir);
+  }
+
+  // Pass 3: คัดแถว balance-only ที่ไม่สามารถยืนยันยอดได้ออก เพื่อไม่ให้เกิดแถวขยะ แล้วรัน Sandwich ซ้ำอีกรอบ
+  const filtered = transactions.filter((tx, idx) => !(balanceOnlyIndices.has(idx) && rawAmtOf(tx) === 0));
+  if (filtered.length >= 3) {
+    for (let i = 1; i < filtered.length - 1; i++) {
+      const prevBal = filtered[i - 1].balance;
+      const cur = filtered[i];
+      const nxt = filtered[i + 1];
+      if (rawAmtOf(cur) === 0 || rawAmtOf(nxt) === 0) continue;
+      const expectedCurBal = round2(prevBal + flowOf(cur));
+      if (
+        Math.abs(expectedCurBal - cur.balance) > 0.05 &&
+        Math.abs(round2(expectedCurBal + flowOf(nxt)) - nxt.balance) <= 0.02
+      ) {
+        cur.balance = expectedCurBal;
+      }
+    }
+  }
+  return filtered;
+}
+
 /**
  * เอนจินวิเคราะห์แถวสเตทเมนต์ทั้งหมด (Pure, Unit-Testable)
  */
@@ -617,6 +1128,7 @@ export function parseStatementRows(
     description: string;
     amounts: ParsedAmountToken[];
     rawLine: string;
+    balanceOnly?: boolean;
   }
 
   const isValidHHMM = (tk: string): boolean => {
@@ -626,18 +1138,83 @@ export function parseStatementRows(
     return hh >= 0 && hh <= 23 && mm >= 0 && mm <= 59;
   };
 
+  // Helper หาวันที่ใกล้ที่สุดบนหน้าเดียวกัน (หรือข้ามไปหน้าก่อนหน้า/ถัดไปกรณีหน้ามีแถวเดียวถูกสแกนตัดวันที่ เช่น หน้า 12 "5/25")
+  const findNearestDateOnPage = (rowIdx: number, pageNum: number): string | null => {
+    for (let j = rowIdx - 1; j >= 0 && rows[j].page === pageNum; j--) {
+      if (isSummaryOrHeaderRow(rows[j].text)) continue;
+      const hit = extractDateFromRow(rows[j].text);
+      if (hit) return hit.date;
+    }
+    for (let j = rowIdx + 1; j < rows.length && rows[j].page === pageNum; j++) {
+      if (isSummaryOrHeaderRow(rows[j].text)) continue;
+      const hit = extractDateFromRow(rows[j].text);
+      if (hit) return hit.date;
+    }
+    // Fallback ข้ามหน้า: ใช้วันที่ของแถวสุดท้ายในหน้าก่อนหน้า (หรือแถวแรกในหน้าถัดไป)
+    for (let j = rowIdx - 1; j >= 0 && rows[j].page >= pageNum - 1; j--) {
+      if (isSummaryOrHeaderRow(rows[j].text)) continue;
+      const hit = extractDateFromRow(rows[j].text);
+      if (hit) return hit.date;
+    }
+    for (let j = rowIdx + 1; j < rows.length && rows[j].page <= pageNum + 1; j++) {
+      if (isSummaryOrHeaderRow(rows[j].text)) continue;
+      const hit = extractDateFromRow(rows[j].text);
+      if (hit) return hit.date;
+    }
+    return null;
+  };
+
+  const hasBankTxSignature = (text: string): boolean => {
+    const tks = text.split(/\s+/).filter(Boolean);
+    let hasTran = false;
+    let hasMne = false;
+    let hasRef = false;
+    for (const tk of tks.slice(0, 8)) {
+      const up = tk.toUpperCase();
+      if (BAY_TRAN_MAP[tk]) hasTran = true;
+      if (MNE_DESC_MAP[up]) hasMne = true;
+      if (/^\d{8,14}$/.test(tk)) hasRef = true;
+    }
+    return hasTran || (hasMne && hasRef);
+  };
+
   const candidates: RawTxCandidate[] = [];
 
   for (let i = 0; i < rows.length; i++) {
     const row = rows[i];
     if (isSummaryOrHeaderRow(row.text)) continue;
 
-    const dateHit = extractDateFromRow(row.text);
+    let dateHit = extractDateFromRow(row.text);
+    let inheritedDate = false;
+    if (!dateHit) {
+      // กู้แถวที่ OCR อ่านวันที่เพี้ยน (เช่น "14/0S/25" อ่านเป็นขยะ) แต่มีรหัส TRAN/MNE ชัดเจนพร้อมจำนวนเงินครบ 2 ตัว
+      const probeAmounts = extractAmountsFromRow(row, 0);
+      if (probeAmounts.length >= 2 && hasBankTxSignature(row.text)) {
+        const nearDate = findNearestDateOnPage(i, row.page);
+        if (nearDate) {
+          // ตัด token แรกออกหากหน้าตาเหมือนวันที่เพี้ยนหรือถูกขอบสแกนตัด (เช่น "5/25", "14/0S/25", "XX/99/26")
+          const firstSpace = row.text.indexOf(' ');
+          const firstTok = firstSpace > 0 ? row.text.slice(0, firstSpace) : row.text;
+          const looksLikeCorruptedDate =
+            firstTok.length >= 3 &&
+            firstTok.length <= 12 &&
+            !BAY_TRAN_MAP[firstTok] &&
+            !/^\d{8,14}$/.test(firstTok) &&
+            /[\/\-.1Il|]/.test(firstTok);
+          dateHit = {
+            date: nearDate,
+            rest: looksLikeCorruptedDate && firstSpace > 0 ? row.text.slice(firstSpace + 1).trim() : row.text.trim(),
+            matchEnd: looksLikeCorruptedDate ? firstTok.length : 0,
+          };
+          inheritedDate = true;
+        }
+      }
+    }
     if (!dateHit) continue;
 
     // หาพิกัด X สิ้นสุดของคอลัมน์วันที่ (ข้าม cell แรกเฉพาะเมื่อ cell แรกมีแค่วันที่ล้วน ไม่ใช่บรรทัดรวมทั้งแถว)
     const firstCell = row.cells[0];
-    const dateEndX = firstCell && firstCell.text.length <= dateHit.matchEnd + 2 ? firstCell.xEnd : 0;
+    const dateEndX = !inheritedDate && firstCell && firstCell.text.length <= dateHit.matchEnd + 2 ? firstCell.xEnd : 0;
     let amounts = extractAmountsFromRow(row, dateEndX);
 
     // กรณีภาพสแกนเอียงเล็กน้อยจนจำนวนเงินหลุดไปอยู่แถวข้างเคียง (±12pt) ที่ไม่มีวันที่
@@ -655,7 +1232,16 @@ export function parseStatementRows(
       }
     }
 
-    if (amounts.length < 2) continue;
+    // กรณีพบจำนวนเงินเพียง 1 ตัว (เฉพาะ Balance ไม่มีเครื่องหมาย +/-) บนแถวที่มีวันที่ + รหัส TRAN/MNE ชัดเจน
+    // (เช่น ยอดรายการจางหายจน OCR อ่านไม่ได้ แต่ยอดคงเหลือชัด) → เก็บไว้ตรวจสอบกับแถวก่อนหน้า/ถัดไปอย่างเข้มงวด
+    const isBalanceOnlyCandidate =
+      amounts.length === 1 &&
+      !inheritedDate &&
+      amounts[0].signedHint === null &&
+      amounts[0].absValue > 0 &&
+      hasBankTxSignature(dateHit.rest);
+
+    if (amounts.length < 2 && !isBalanceOnlyCandidate) continue;
 
     // แยกส่วนข้อความหลัง Balance (เช่น รหัสพนักงาน TLR.ID เช่น 9925W และสาขา FRBR เช่น 0700 ใน BAY)
     const lastAmtEndX = amounts[amounts.length - 1].xEnd;
@@ -766,11 +1352,13 @@ export function parseStatementRows(
       description,
       amounts,
       rawLine: row.text,
+      balanceOnly: isBalanceOnlyCandidate,
     });
   }
 
   // แปลง candidates เป็น BankTransaction พร้อม Dual-Way Running Balance Reconciliation
-  const transactions: BankTransaction[] = [];
+  let transactions: BankTransaction[] = [];
+  const balanceOnlyIndices = new Set<number>();
   let prevBalance: number | null = acct.explicitBeginningBalance;
 
   const classifyDirection = (
@@ -818,7 +1406,9 @@ export function parseStatementRows(
     let debit = 0;
     let credit = 0;
 
-    if (c.amounts.length >= 3) {
+    if (c.balanceOnly) {
+      balanceOnlyIndices.add(transactions.length);
+    } else if (c.amounts.length >= 3) {
       // มี 3 ตัวเลขในแถว: [Debit, Credit, Balance]
       const a0 = c.amounts[c.amounts.length - 3].absValue;
       const a1 = c.amounts[c.amounts.length - 2].absValue;
@@ -880,25 +1470,25 @@ export function parseStatementRows(
     prevBalance = balance;
   }
 
-  // ซ่อมยอดคงเหลือที่ OCR อ่านผิดเฉพาะจุด 1 แถว (3-Row Exact Balance Sandwich Check):
-  // หาก prevBal + flow[i] + flow[i+1] === nextBal แม่นยำถึงระดับสตางค์ (<= 0.02) แต่ balance[i] ไม่ตรง → ซ่อม balance[i]
-  for (let idx = 1; idx < transactions.length - 1; idx++) {
-    const prevBal = transactions[idx - 1].balance;
-    const cur = transactions[idx];
-    const nxt = transactions[idx + 1];
-    const flowCur = round2((cur.credit || 0) - (cur.debit || 0));
-    const flowNxt = round2((nxt.credit || 0) - (nxt.debit || 0));
-    const expectedCurBal = round2(prevBal + flowCur);
-    if (
-      Math.abs(expectedCurBal - cur.balance) > 0.05 &&
-      Math.abs(round2(expectedCurBal + flowNxt) - nxt.balance) <= 0.02
-    ) {
-      cur.balance = expectedCurBal;
-    }
+  // ซ่อมวันที่/ปี-เดือนที่ OCR อ่านเพี้ยน (เช่น 2005 แทน 2025, เดือน 08 แทรกกลางเดือน 03) ด้วย LNDS Monotonicity
+  repairStatementDates(transactions);
+
+  // คำนวณยอดยกมาต้นงวดเริ่มต้นก่อนรันการซ่อมตัวเลข OCR (เพื่อให้แถวแรกตรวจกระทบยอดได้ด้วย)
+  let beginningBalance = acct.explicitBeginningBalance ?? 0;
+  if (acct.explicitBeginningBalance === null && transactions.length > 0) {
+    const first = transactions[0];
+    beginningBalance = round2(first.balance - (first.credit || 0) + (first.debit || 0));
   }
 
-  // คำนวณยอดยกมาต้นงวด, ผลรวมฝาก/ถอน, ยอดคงเหลือปลายงวด และสรุปรายเดือน
-  let beginningBalance = acct.explicitBeginningBalance ?? 0;
+  // ซ่อมยอดคงเหลือและยอดรายการที่ OCR อ่านเพี้ยน 1 หลัก หรือเลขนำหน้าจางเป็น 00.00- (ปลอดภัย 100% ไม่มั่วโปะยอดแถวที่หาย)
+  transactions = reconcileOcrAmountAndBalanceTypos(
+    transactions,
+    acct.explicitBeginningBalance,
+    detectedCode,
+    balanceOnlyIndices
+  );
+
+  // คำนวณยอดยกมาต้นงวดอีกครั้งเผื่อแถวแรกได้รับการซ่อมยอด
   if (acct.explicitBeginningBalance === null && transactions.length > 0) {
     const first = transactions[0];
     beginningBalance = round2(first.balance - (first.credit || 0) + (first.debit || 0));
@@ -990,14 +1580,24 @@ function clusterAndStitchCellsToPageRows(cells: TextCell[], pageNum: number): Pa
   if (cells.length === 0) return [];
 
   // เรียงจากบนลงล่าง แล้วจัดกลุ่มแถวด้วยความต่าง Y <= 4.6 pt
+  // ป้องกันการดูดคำจากบรรทัดข้างเคียง (เช่น ตารางดอตเมทริกซ์ระยะบรรทัด 8pt) ด้วยการตรวจ X-Overlap
   cells.sort((a, b) => a.y - b.y || a.x - b.x);
   const rowGroups: TextCell[][] = [];
   for (const cell of cells) {
     let matched: TextCell[] | null = null;
-    for (let i = rowGroups.length - 1; i >= Math.max(0, rowGroups.length - 5); i--) {
+    const cellW = Math.max(1, cell.xEnd - cell.x);
+    for (let i = rowGroups.length - 1; i >= Math.max(0, rowGroups.length - 6); i--) {
       const grp = rowGroups[i];
       const avgY = grp.reduce((s, c) => s + c.y, 0) / grp.length;
       if (Math.abs(cell.y - avgY) <= 4.6) {
+        // ห้ามรวมเข้ากลุ่มเดิมหากมีคำอื่นในกลุ่มที่ทับช่วง X เดียวกัน (>40%) และอยู่คนละบรรทัด (|dy| > 2.5pt)
+        const hasVerticalCollision = grp.some(other => {
+          if (Math.abs(cell.y - other.y) <= 2.5) return false;
+          const overlap = Math.min(cell.xEnd, other.xEnd) - Math.max(cell.x, other.x);
+          const minW = Math.min(cellW, Math.max(1, other.xEnd - other.x));
+          return overlap > minW * 0.4;
+        });
+        if (hasVerticalCollision) continue;
         matched = grp;
         break;
       }
@@ -1077,6 +1677,22 @@ function clusterAndStitchCellsToPageRows(cells: TextCell[], pageNum: number): Pa
       ) {
         // รวมตัวเลขหลักพัน/หลักล้านที่จุลภาคจางหายจนถูกแบ่งเป็น 2 ก้อน เช่น "500" + "000.00-" หรือ "1" + "017,935.34"
         prev.text = `${prev.text},${cur.text}`;
+        prev.xEnd = Math.max(prev.xEnd, cur.xEnd);
+      } else if (
+        gap <= 10 &&
+        /^[+\-–—]?\d{1,3}(?:,\d{3})*$/.test(prev.text) &&
+        /^\d{2}[+\-–—]$/.test(cur.text)
+      ) {
+        // รวมตัวเลขที่จุดทศนิยมจางหายจนถูกแบ่งเป็น 2 ก้อนพร้อมเครื่องหมาย +/- เช่น "846" + "00-" → "846.00-", "1,750" + "00-" → "1,750.00-"
+        prev.text = `${prev.text}.${cur.text}`;
+        prev.xEnd = Math.max(prev.xEnd, cur.xEnd);
+      } else if (
+        gap <= 10 &&
+        /^[+\-–—]?\d{1,3}(?:,\d{3})+$/.test(prev.text) &&
+        /^\d{2}[+\-–—]?$/.test(cur.text)
+      ) {
+        // รวมตัวเลขหลักพันขึ้นไปที่จุดทศนิยมจางหาย เช่น "589,511" + "76" → "589,511.76"
+        prev.text = `${prev.text}.${cur.text}`;
         prev.xEnd = Math.max(prev.xEnd, cur.xEnd);
       } else if (gap <= 6 && /\.\d{2}$/.test(prev.text) && /^[+\-–—]$/.test(cur.text)) {
         // รวมเครื่องหมาย +/- ท้ายยอดเงินของ BAY เช่น "35,000.00" + "+" → "35,000.00+"
@@ -1331,13 +1947,24 @@ function normalizeDarkPhotoCanvas(canvas: HTMLCanvasElement): void {
     }
   }
 
+  const edgeX = Math.floor(w * 0.018);
+  const edgeY = Math.floor(h * 0.015);
   for (let y = 0; y < h; y++) {
     const fy = (y + 0.5) / bs - 0.5;
     const by0 = Math.max(0, Math.min(gy - 1, Math.floor(fy)));
     const by1 = Math.min(gy - 1, by0 + 1);
     const wy = Math.max(0, Math.min(1, fy - by0));
     const ro = y * w * 4;
+    const isTopBottomEdge = y < edgeY || y >= h - edgeY;
     for (let x = 0; x < w; x++) {
+      const i = ro + x * 4;
+      // ตัดขอบเงาดำนอกกระดาษของภาพถ่ายมือถือ (เช่น แถบดำด้านซ้ายของหน้า 8 / หน้า 21) เพื่อไม่ให้ Tesseract แบ่งบรรทัดเพี้ยน
+      if (isTopBottomEdge || x < edgeX || x >= w - edgeX) {
+        d[i] = 255;
+        d[i + 1] = 255;
+        d[i + 2] = 255;
+        continue;
+      }
       const fx = (x + 0.5) / bs - 0.5;
       const bx0 = Math.max(0, Math.min(gx - 1, Math.floor(fx)));
       const bx1 = Math.min(gx - 1, bx0 + 1);
@@ -1345,10 +1972,9 @@ function normalizeDarkPhotoCanvas(canvas: HTMLCanvasElement): void {
       const bg =
         (bgGrid[by0 * gx + bx0] * (1 - wx) + bgGrid[by0 * gx + bx1] * wx) * (1 - wy) +
         (bgGrid[by1 * gx + bx0] * (1 - wx) + bgGrid[by1 * gx + bx1] * wx) * wy;
-      const i = ro + x * 4;
       const lum = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
       const r = lum / bg;
-      let v = Math.round(((r - 0.42) / 0.49) * 255);
+      let v = Math.round(((r - 0.48) / 0.40) * 255);
       if (v < 0) v = 0;
       else if (v > 255) v = 255;
       d[i] = v;
@@ -1462,6 +2088,101 @@ async function ocrImageFileToRows(file: File): Promise<PageRow[]> {
   }
 }
 
+/**
+ * ตรวจหาเลขหน้าที่มีรายการตกหล่น (หน้า 0 แถว, หน้าที่มีส่วนต่างยอดคงเหลือภายใน, หรือรอยต่อข้ามหน้าไม่ตรงกัน)
+ * เพื่อส่งกลับไปอ่านซ้ำเฉพาะหน้าที่มีปัญหาด้วย PSM 4 + ความละเอียดสูงขึ้น (หน้าปกติที่ดุล 0.00 จะไม่ถูกอ่านซ้ำเลย)
+ */
+export function findGapPagesToReOcr(
+  rowsByPage: PageRow[][],
+  totalPages: number,
+  bankOverride = 'AUTO',
+  maxPages = 28
+): number[] {
+  const flatRows = rowsByPage.flat();
+  if (flatRows.length === 0) return [];
+
+  const probe = parseStatementRows(flatRows, 'probe.pdf', totalPages, bankOverride);
+  const countByPage = new Map<number, number>();
+  for (const tx of probe.transactions) {
+    countByPage.set(tx.page, (countByPage.get(tx.page) || 0) + 1);
+  }
+
+  const severity = new Map<number, number>();
+  const addFlag = (pageNum: number, weight: number) => {
+    if (pageNum < 1 || pageNum > totalPages) return;
+    severity.set(pageNum, (severity.get(pageNum) || 0) + weight);
+  };
+
+  for (let p = 1; p <= totalPages; p++) {
+    if ((countByPage.get(p) || 0) === 0) {
+      addFlag(p, 1_000_000);
+    }
+  }
+
+  let prevBal = probe.summary.beginning_balance;
+  for (let i = 0; i < probe.transactions.length; i++) {
+    const tx = probe.transactions[i];
+    const exp = round2(prevBal + (tx.credit || 0) - (tx.debit || 0));
+    const diff = Math.abs(exp - tx.balance);
+    if (diff > 0.05) {
+      addFlag(tx.page, diff + 10);
+      // หากรอยต่อระหว่างหน้า (p-1 -> p) กระโดด ให้ตรวจซ้ำทั้งหน้าก่อนหน้า (อาจตกแถวสุดท้าย) และหน้าปัจจุบัน (อาจตกแถวแรก)
+      if (i > 0 && probe.transactions[i - 1].page !== tx.page) {
+        addFlag(probe.transactions[i - 1].page, diff + 10);
+      }
+    }
+    prevBal = tx.balance;
+  }
+
+  return Array.from(severity.entries())
+    .sort((a, b) => b[1] - a[1] || a[0] - b[0])
+    .slice(0, maxPages)
+    .map(([p]) => p)
+    .sort((a, b) => a - b);
+}
+
+/**
+ * ผสานแถวรายการเดินบัญชีจาก 2 รอบ OCR (PSM 6 และ PSM 4) บนหน้าเดียวกันด้วยพิกัด Y (pt)
+ * โดยเก็บแถวที่อีกโหมดหนึ่งพลาด (เช่น 1902 BD ที่มีช่องว่างกว้าง หรือแถวบนสุด/ล่างสุดใกล้ตราปั๊ม) โดยไม่ทำให้เกิดแถวซ้ำ
+ */
+export function mergeComplementaryPageRows(pass1Rows: PageRow[], pass2Rows: PageRow[]): PageRow[] {
+  if (pass2Rows.length === 0) return pass1Rows;
+  if (pass1Rows.length === 0) return pass2Rows;
+
+  const isTxLikeRow = (r: PageRow): { bal: number } | null => {
+    if (isSummaryOrHeaderRow(r.text)) return null;
+    const amts = extractAmountsFromRow(r, 0);
+    if (amts.length < 2) return null;
+    const hasDate = Boolean(extractDateFromRow(r.text));
+    const hasSig = /\b(?:1601|1602|1603|1604|1610|1611|1612|1613|1614|1615|1616|1618|1619|1701|1702|1710|1711|1712|1901|1902|TW|WN|TN|BD|WD|DP|DN)\b/i.test(r.text);
+    if (!hasDate && !hasSig) return null;
+    return { bal: amts[amts.length - 1].absValue };
+  };
+
+  const tx1 = pass1Rows.map(r => ({ r, info: isTxLikeRow(r) })).filter(x => x.info !== null);
+  const tx2 = pass2Rows.map(r => ({ r, info: isTxLikeRow(r) })).filter(x => x.info !== null);
+
+  const primary = tx2.length > tx1.length ? pass2Rows : pass1Rows;
+  const secondaryTx = tx2.length > tx1.length ? tx1 : tx2;
+  const existingTx = (tx2.length > tx1.length ? tx2 : tx1).map(x => ({ y: x.r.y, bal: x.info!.bal }));
+
+  const merged: PageRow[] = [...primary];
+  for (const cand of secondaryTx) {
+    const cy = cand.r.y;
+    const cBal = cand.info!.bal;
+    const isDuplicate = existingTx.some(
+      ex => Math.abs(ex.y - cy) <= 4.8 || (Math.abs(ex.y - cy) <= 14 && Math.abs(ex.bal - cBal) <= 0.05)
+    );
+    if (!isDuplicate) {
+      merged.push(cand.r);
+      existingTx.push({ y: cy, bal: cBal });
+    }
+  }
+
+  merged.sort((a, b) => a.y - b.y);
+  return merged;
+}
+
 async function ocrScannedPdfPagesToRows(
   doc: any,
   totalPages: number,
@@ -1473,6 +2194,7 @@ async function ocrScannedPdfPagesToRows(
   if (!createWorker) return [];
 
   const ocrScale = 2.2;
+  const retryScale = 2.8;
   const hwCores = typeof navigator !== 'undefined' && navigator.hardwareConcurrency ? navigator.hardwareConcurrency : 4;
   const poolSize = Math.min(totalPages, Math.min(4, Math.max(2, hwCores - 1)));
   const workers: any[] = [];
@@ -1542,10 +2264,10 @@ async function ocrScannedPdfPagesToRows(
     let completed = startPage - 1;
     let renderChain: Promise<void> = Promise.resolve();
 
-    const renderPageSerialized = (pageNum: number): Promise<HTMLCanvasElement | null> => {
+    const renderPageSerialized = (pageNum: number, scale: number): Promise<HTMLCanvasElement | null> => {
       let result: HTMLCanvasElement | null = null;
       const job = renderChain.then(async () => {
-        result = await renderPageForFastOcr(doc, pageNum, ocrScale);
+        result = await renderPageForFastOcr(doc, pageNum, scale);
       });
       renderChain = job.catch(() => { /* continue */ });
       return job.then(() => result);
@@ -1555,7 +2277,7 @@ async function ocrScannedPdfPagesToRows(
       while (true) {
         const p = nextPage++;
         if (p > totalPages) break;
-        const canvas = await renderPageSerialized(p);
+        const canvas = await renderPageSerialized(p, ocrScale);
         if (canvas) {
           rowsByPage[p - 1] = await ocrCanvasWithAutoOrientation(canvas, worker, p, ocrScale);
           canvas.width = 0;
@@ -1567,6 +2289,35 @@ async function ocrScannedPdfPagesToRows(
     };
 
     await Promise.all(workers.map(w => runWorkerLoop(w)));
+
+    // ขั้นที่ 3 (Targeted Gap-Page Recovery): ตรวจหาเฉพาะหน้าที่ยอดไม่ต่อเนื่องหรือตกแถว (เช่น หน้าถ่ายรูปมืด, แถวท้ายหน้าใกล้ตราปั๊ม, 1902 BD)
+    // แล้วอ่านซ้ำเฉพาะหน้าเหล่านั้นด้วย PSM 4 + ความละเอียดสูงขึ้น (2.8x) และผสานแถวที่เคยหายกลับเข้ามา
+    const gapPages = findGapPagesToReOcr(rowsByPage, totalPages, bankOverride);
+    if (gapPages.length > 0 && workers.length > 0) {
+      await Promise.all(
+        workers.map(w => w.setParameters({ tessedit_pageseg_mode: '4' }).catch(() => { /* ignore */ }))
+      );
+      let gapCursor = 0;
+      let gapDone = 0;
+      const runGapWorkerLoop = async (worker: any) => {
+        while (true) {
+          const idx = gapCursor++;
+          if (idx >= gapPages.length) break;
+          const p = gapPages[idx];
+          const canvas = await renderPageSerialized(p, retryScale);
+          if (canvas) {
+            const retryRows = await ocrCanvasWithAutoOrientation(canvas, worker, p, retryScale);
+            canvas.width = 0;
+            canvas.height = 0;
+            rowsByPage[p - 1] = mergeComplementaryPageRows(rowsByPage[p - 1], retryRows);
+          }
+          gapDone++;
+          onProgress?.(`กำลังตรวจซ่อมหน้าที่พบช่องว่าง (${gapDone}/${gapPages.length} หน้า • โหมดความละเอียดสูง)…`);
+        }
+      };
+      await Promise.all(workers.map(w => runGapWorkerLoop(w)));
+    }
+
     return rowsByPage.flat();
   } finally {
     await Promise.all(workers.map(w => w.terminate().catch(() => { /* ignore */ })));
