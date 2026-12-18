@@ -53,6 +53,21 @@ export default function BankStatementToolView({ initialFile, onClose }: BankStat
     return h === 'localhost' || h === '127.0.0.1' || /^192\.168\.|^10\.|^172\.(1[6-9]|2\d|3[01])\./.test(h);
   };
 
+  const checkLocalBackendAlive = async (): Promise<boolean> => {
+    if (!isLocalBackendHost()) return false;
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 1500);
+    try {
+      const host = window.location.hostname;
+      const res = await fetch(`http://${host}:8000/api/bank-statement/supported-banks`, { signal: ctrl.signal });
+      return res.ok;
+    } catch {
+      return false;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
   const handleProcessFile = async (targetFile: File, bankOverride?: string) => {
     setFile(targetFile);
     setIsProcessing(true);
@@ -64,10 +79,10 @@ export default function BankStatementToolView({ initialFile, onClose }: BankStat
     const bankToUse = bankOverride !== undefined ? bankOverride : selectedBank;
 
     try {
-      // ถ้าเปิดผ่าน LAN/localhost (HTTP) ลองส่ง Backend ก่อน; ถ้าไม่มี Backend หรือเปิดบนเว็บ HTTPS ให้ใช้ Multi-Bank Client Engine ทันที
-      if (isLocalBackendHost()) {
+      // ตรวจ Backend บน LAN/localhost อย่างรวดเร็ว (ไม่เกิน 1.5 วินาที) เพื่อไม่ให้ค้างรอ Timeout 5 นาที
+      if (await checkLocalBackendAlive()) {
         try {
-          setProgressMsg('กำลังเชื่อมต่อเซิร์ฟเวอร์อ่านสเตทเมนต์…');
+          setProgressMsg('กำลังส่งไฟล์ให้เซิร์ฟเวอร์อ่านสเตทเมนต์…');
           const data = await bankStatementApi.uploadStatement(targetFile, bankToUse);
           if (data && data.transactions && data.transactions.length > 0) {
             setStatementData(data);
