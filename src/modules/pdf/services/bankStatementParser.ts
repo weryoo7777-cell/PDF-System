@@ -610,12 +610,12 @@ function extractAccountInfo(
     branch = `(${branchCode})`;
   }
 
-  // 3) ชื่อบัญชี (ตรวจทั้งป้ายชัดเจน เช่น "NAME : MISS LING ZHANG" และหัวจดหมายบุคคล/นิติบุคคลข้ามหน้า)
+  // 3) ชื่อบัญชี (ตรวจทั้งป้ายชัดเจน เช่น "NAME : MISS LING ZHANG", "ชื่อบัญชี บริษัท ..." และหัวจดหมายบุคคล/นิติบุคคลข้ามหน้า)
   let account_name = '';
   for (let i = 0; i < headerRows.length; i++) {
     const r = headerRows[i];
     if (extractDateFromRow(r.text)) continue;
-    const m = r.text.match(/(?:Account\s*Name|Customer\s*Name|\bName|ชื่อบัญชี|ชื่อ-สกุล)\s*[:.]\s*(.*)/i);
+    const m = r.text.match(/(?:Account\s*Name|Customer\s*Name|\bName\b|ชื่อบัญชี|ชื่อ-สกุล)(?:\s*[:.]\s*|\s+)(.*)/i);
     if (m) {
       let val = (m[1] || '')
         .replace(/(?:Account\s*(?:No|Number|Type)|A\/C\s*(?:No|BR)|Branch|Currency|Statement|Period|Page|DATE|TIME|เลขที่บัญชี|สาขา|ประเภทบัญชี|หน้า)\b.*$/i, '')
@@ -623,13 +623,13 @@ function extractAccountInfo(
       if (!val && i + 1 < headerRows.length && headerRows[i + 1].page === r.page && !extractDateFromRow(headerRows[i + 1].text)) {
         val = headerRows[i + 1].text.replace(/(?:Account\s*(?:No|Number)|Branch|Page).*$/i, '').trim();
       }
-      if (val.length >= 2 && val.length <= 100 && !/^[-:]+$/.test(val)) {
+      if (val.length >= 2 && val.length <= 100 && !/^[-:]+$/.test(val) && !/^(?:of|the|bank)\b/i.test(val)) {
         account_name = val;
         break;
       }
     }
   }
-  // Fallback ชื่อบัญชีแบบหัวจดหมาย (เช่น MISS LING ZHANG / MR. ... / บริษัท ... จำกัด)
+  // Fallback ชื่อบัญชีแบบหัวจดหมาย (เช่น MISS LING ZHANG / MR. ... / ... CO., LTD. / บริษัท ... จำกัด)
   if (!account_name) {
     for (const r of headerRows) {
       if (extractDateFromRow(r.text)) continue;
@@ -645,9 +645,14 @@ function extractAccountInfo(
           .trim();
         break;
       }
-      const mThaiCo = t.match(/((?:บริษัท|ห้างหุ้นส่วนจำกัด|บจก\.|หจก\.|นาย|นางสาว|นาง)\s+[^\d]{3,65})/);
+      const mEngCo = t.match(/\b([A-Z0-9][A-Za-z0-9\s&.,'-]{2,55}(?:CO\.?,?\s*LTD\.?|LIMITED|INC\.?|CORP\.?))\b/i);
+      if (mEngCo && !/BANK\s+OF\s+AYUDHYA|KASIKORN|SIAM\s+COMMERCIAL|BANGKOK\s+BANK|KRUNG\s*THAI|TMB|GOVERNMENT\s+SAVINGS|UNITED\s+OVERSEAS/i.test(mEngCo[1])) {
+        account_name = mEngCo[1].replace(/\s+/g, ' ').trim();
+        break;
+      }
+      const mThaiCo = t.match(/((?:บริษัท|ห้างหุ้นส่วนจำกัด|บจก\.|หจก\.|นาย|นางสาว|นาง)\s+[^\n]{3,65})/);
       if (mThaiCo && !/กรุงศรี|กสิกร|ไทยพาณิชย์|กรุงเทพ|กรุงไทย|ทหารไทย|ออมสิน|ยูโอบี|จำกัด\s*\(มหาชน\)/.test(mThaiCo[1])) {
-        account_name = mThaiCo[1].trim();
+        account_name = mThaiCo[1].replace(/\s+\d{3}-\d.*$/, '').trim();
         break;
       }
     }
@@ -2075,11 +2080,20 @@ async function ocrImageFileToRows(file: File): Promise<PageRow[]> {
     const tesseractMod: any = await import('tesseract.js');
     const createWorker = tesseractMod.createWorker || tesseractMod.default?.createWorker;
     if (!createWorker) return [];
-    worker = await createWorker('tha+eng', 1, {
-      workerPath: '/tesseract/worker.min.js',
-      corePath: '/tesseract/',
-      errorHandler: () => { /* ignore */ },
-    });
+    try {
+      worker = await createWorker('tha+eng', 1, {
+        workerPath: '/tesseract/worker.min.js',
+        corePath: '/tesseract/',
+        langPath: '/tesseract/lang-data',
+        errorHandler: () => { /* ignore */ },
+      });
+    } catch {
+      worker = await createWorker('tha+eng', 1, {
+        workerPath: '/tesseract/worker.min.js',
+        corePath: '/tesseract/',
+        errorHandler: () => { /* ignore */ },
+      });
+    }
     try { await worker.setParameters({ tessedit_pageseg_mode: '6' }); } catch { /* ignore */ }
     return await ocrCanvasWithAutoOrientation(canvas, worker, 1, 1.5);
   } finally {
@@ -2201,11 +2215,21 @@ async function ocrScannedPdfPagesToRows(
   const rowsByPage: PageRow[][] = Array.from({ length: totalPages }, () => []);
 
   const spawnWorker = async (lang: 'eng' | 'tha+eng') => {
-    const w = await createWorker(lang, 1, {
-      workerPath: '/tesseract/worker.min.js',
-      corePath: '/tesseract/',
-      errorHandler: () => { /* ignore */ },
-    });
+    let w: any;
+    try {
+      w = await createWorker(lang, 1, {
+        workerPath: '/tesseract/worker.min.js',
+        corePath: '/tesseract/',
+        langPath: '/tesseract/lang-data',
+        errorHandler: () => { /* ignore */ },
+      });
+    } catch {
+      w = await createWorker(lang, 1, {
+        workerPath: '/tesseract/worker.min.js',
+        corePath: '/tesseract/',
+        errorHandler: () => { /* ignore */ },
+      });
+    }
     try { await w.setParameters({ tessedit_pageseg_mode: '6' }); } catch { /* ignore */ }
     return w;
   };

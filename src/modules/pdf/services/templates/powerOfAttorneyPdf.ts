@@ -25,13 +25,13 @@ export async function generatePowerOfAttorneyPdf(opts: { fontBytes?: Uint8Array 
   text(k, 'หนังสือมอบอำนาจ', A4.w / 2, y, { size: 15, bold: true, align: 'center' });
 
   // เขียนที่ / วันที่ (ชิดขวา)
-  y -= 44;
+  y -= 36;
   row(k, y, [{ t: 'เขียนที่' }, { flex: 1 }], 330, k.mr);
   y -= G;
   row(k, y, [{ t: 'วันที่' }, { dots: 38 }, { t: 'เดือน' }, { flex: 1 }, { t: 'พ.ศ.' }, { dots: 50 }], 262, k.mr);
 
   // ผู้มอบอำนาจ
-  y -= G * 1.7;
+  y -= G * 1.4;
   /** ข้อมูลบุคคล 4 บรรทัด — บรรทัดแรกเริ่มที่ firstX (ผู้มอบอำนาจเยื้องเข้าแบบย่อหน้า) */
   const person = (first: Seg[], firstX = k.ml) => {
     row(k, y, first, firstX); y -= G;
@@ -53,11 +53,11 @@ export async function generatePowerOfAttorneyPdf(opts: { fontBytes?: Uint8Array 
     'ข้าพเจ้าขอรับรองว่าการกระทำที่ผู้รับมอบอำนาจได้กระทำไปนั้น ให้ถือเสมือนหนึ่งเป็นการกระทำของข้าพเจ้า และเพื่อเป็นหลักฐานรับรองหนังสือฉบับนี้ ผู้มอบอำนาจ และผู้รับมอบอำนาจต่างได้ลงลายมือชื่อไว้เป็นสำคัญต่อหน้าพยาน',
     y, 36);
 
-  // ลงชื่อ 4 ช่อง
-  y -= G * 1.6;
+  // ลงชื่อ 4 ช่อง (ปรับระยะห่างให้ช่องที่ 4 อยู่เหนือขอบล่าง 72pt พอดี)
+  y -= G * 1.3;
   for (const role of ['ผู้มอบอำนาจ', 'ผู้รับมอบอำนาจ', 'พยาน', 'พยาน']) {
     signature(k, y, role);
-    y -= 62;
+    y -= 54;
   }
 
   return await k.doc.save();

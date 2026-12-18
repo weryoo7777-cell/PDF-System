@@ -8,6 +8,7 @@ import { rgb, type PDFImage, type PDFPage } from 'pdf-lib';
 import { createFormKit, dots, text, widthOf, type FormKit } from './formKit';
 import { thaiBahtText } from '../thaiBahtText';
 import { formatThaiShortDate } from '../quotationPdf';
+import { embedAnyImageInPdf } from '../pdfToolsCore';
 
 export type ReceiptKind = 'receipt' | 'voucher';
 
@@ -106,8 +107,8 @@ function biLabel(k: FormKit, th: string, en: string, x: number, y: number, size 
 /** หัวคอลัมน์สองบรรทัด (ไทย/อังกฤษ) กึ่งกลางช่อง สีขาวบนพื้นฟ้า */
 function headCell(k: FormKit, th: string, en: string, x1: number, x2: number, yTop: number, h: number) {
   const cx = (x1 + x2) / 2;
-  k.page.drawText(th, { x: cx - widthOf(k, th, 8) / 2, y: yTop - h / 2 + 1.5, size: 8, font: k.font, color: C.white });
-  k.page.drawText(en, { x: cx - widthOf(k, en, 6.8) / 2, y: yTop - h / 2 - 7.5, size: 6.8, font: k.font, color: C.white });
+  text(k, th, cx, yTop - h / 2 + 1.5, { size: 8, align: 'center', color: C.white });
+  text(k, en, cx, yTop - h / 2 - 7.5, { size: 6.8, align: 'center', color: C.white });
 }
 
 function checkbox(k: FormKit, x: number, y: number) {
@@ -116,8 +117,7 @@ function checkbox(k: FormKit, x: number, y: number) {
 
 async function embedImage(k: FormKit, bytes?: Uint8Array): Promise<PDFImage | null> {
   if (!bytes?.length) return null;
-  const png = bytes[0] === 0x89 && bytes[1] === 0x50;
-  try { return png ? await k.doc.embedPng(bytes) : await k.doc.embedJpg(bytes); } catch { return null; }
+  try { return await embedAnyImageInPdf(k.doc, bytes); } catch { return null; }
 }
 
 export async function generateReceiptPdf(o: ReceiptOptions): Promise<Uint8Array> {
@@ -150,10 +150,10 @@ export async function generateReceiptPdf(o: ReceiptOptions): Promise<Uint8Array>
   const bx = 418, bw = MR - bx;
   roundRect(page, bx, top + 2, bw, 18, 4, { fill: C.primary });
   const copyLabel = o.copy === 'copy' ? 'สำเนา / COPY' : 'ต้นฉบับ / ORIGINAL';
-  page.drawText(copyLabel, { x: bx + bw / 2 - widthOf(k, copyLabel, 8.5) / 2, y: top - 10.5, size: 8.5, font: k.font, color: C.white });
+  text(k, copyLabel, bx + bw / 2, top - 10.5, { size: 8.5, align: 'center', color: C.white });
   roundRect(page, bx, top - 20, bw, 40, 4, { fill: C.white, border: C.primary, width: 1.1 });
   text(k, title.th, bx + bw / 2, top - 37, { size: 14, bold: true, align: 'center' });
-  page.drawText(title.en, { x: bx + bw / 2 - widthOf(k, title.en, 8) / 2, y: top - 52, size: 8, font: k.font, color: C.primary });
+  text(k, title.en, bx + bw / 2, top - 52, { size: 8, align: 'center', color: C.primary });
   text(k, '(เอกสารออกเป็นชุด)  (ไม่ใช่ใบกำกับภาษี)', MR, top - 70, { size: 7.5, align: 'right' });
   if (o.company.taxId) text(k, `เลขประจำตัวผู้เสียภาษีอากร / Company Tax No. ${o.company.taxId}`, MR, top - 81, { size: 7.5, align: 'right' });
 
@@ -266,8 +266,8 @@ export async function generateReceiptPdf(o: ReceiptOptions): Promise<Uint8Array>
     const last = i === sumRows.length - 1;
     page.drawRectangle({ x: sumX + 0.5, y: y - sh + 0.5, width: labW, height: sh - 1, color: last ? C.primary : C.tint });
     if (last) {
-      page.drawText(th, { x: sumX + 6, y: y - sh / 2 - 2.5, size: 8.5, font: k.font, color: C.white });
-      page.drawText(`/ ${en}`, { x: sumX + 8 + widthOf(k, th, 8.5), y: y - sh / 2 - 2.5, size: 7.5, font: k.font, color: C.white });
+      text(k, th, sumX + 6, y - sh / 2 - 2.5, { size: 8.5, color: C.white });
+      text(k, `/ ${en}`, sumX + 8 + widthOf(k, th, 8.5), y - sh / 2 - 2.5, { size: 7.5, color: C.white });
     } else biLabel(k, th, en, sumX + 6, y - sh / 2 - 2.5, 8);
     if (i > 0) line(k, sumX, y, MR, y, C.rule);
   });

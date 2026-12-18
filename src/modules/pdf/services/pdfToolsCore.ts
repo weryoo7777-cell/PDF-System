@@ -291,6 +291,104 @@ export function safeDrawText(page: any, text: string, options: any) {
   }
 }
 
+/**
+ * แปลงและฝังรูปภาพทุกฟอร์แมต (PNG, JPEG, WebP, GIF, BMP) ลงใน PDFDocument อย่างปลอดภัย
+ * โดยตรวจ magic bytes จริงก่อน และแปลง WebP/รูปแบบอื่นเป็น PNG ผ่าน Canvas อัตโนมัติ
+ */
+export async function embedAnyImageInPdf(
+  pdfDoc: PDFDocument,
+  source: File | Blob | Uint8Array | ArrayBuffer,
+  mimeHint = ''
+): Promise<any> {
+  const bytes =
+    source instanceof Uint8Array
+      ? source
+      : source instanceof ArrayBuffer
+      ? new Uint8Array(source)
+      : new Uint8Array(await source.arrayBuffer());
+
+  if (bytes.length < 4) {
+    throw new Error('ไฟล์รูปภาพว่างเปล่าหรือไม่สมบูรณ์');
+  }
+
+  // ตรวจ Magic Bytes จริง (ไม่พึ่งนามสกุลไฟล์เพียงอย่างเดียว)
+  const isPngMagic = bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47;
+  const isJpgMagic = bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+
+  if (isPngMagic) {
+    try {
+      return await pdfDoc.embedPng(bytes);
+    } catch { /* fall through to canvas */ }
+  } else if (isJpgMagic) {
+    try {
+      return await pdfDoc.embedJpg(bytes);
+    } catch { /* fall through to canvas */ }
+  }
+
+  // แปลง WebP / GIF / BMP / PNG-JPG พิเศษ เป็นมาตรฐาน PNG ผ่าน Canvas
+  if (typeof document !== 'undefined') {
+    const blob =
+      source instanceof Blob
+        ? source
+        : new Blob([bytes as any], { type: mimeHint || 'image/webp' });
+
+    if (typeof createImageBitmap === 'function') {
+      let bitmap: ImageBitmap | null = null;
+      try {
+        bitmap = await createImageBitmap(blob);
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, bitmap.width);
+        canvas.height = Math.max(1, bitmap.height);
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          ctx.drawImage(bitmap, 0, 0);
+          const pngBlob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/png'));
+          if (pngBlob) {
+            return await pdfDoc.embedPng(await pngBlob.arrayBuffer());
+          }
+        }
+      } catch {
+        // fallback to HTMLImageElement
+      } finally {
+        try { bitmap?.close(); } catch { /* ignore */ }
+      }
+    }
+
+    // HTMLImageElement fallback (กรณี browser ไม่รองรับ createImageBitmap สำหรับฟอร์แมตนั้น)
+    try {
+      const url = URL.createObjectURL(blob);
+      try {
+        const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+          const el = new Image();
+          el.onload = () => resolve(el);
+          el.onerror = () => reject(new Error('ไม่สามารถถอดรหัสไฟล์รูปภาพได้'));
+          el.src = url;
+        });
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, img.naturalWidth || img.width);
+        canvas.height = Math.max(1, img.naturalHeight || img.height);
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          ctx.drawImage(img, 0, 0);
+          const pngBlob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/png'));
+          if (pngBlob) {
+            return await pdfDoc.embedPng(await pngBlob.arrayBuffer());
+          }
+        }
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+    } catch { /* fall through */ }
+  }
+
+  // Last resort
+  try {
+    return await pdfDoc.embedPng(bytes);
+  } catch {
+    return await pdfDoc.embedJpg(bytes);
+  }
+}
+
 export async function addWatermarkToPdf(file: File, options: WatermarkOptions): Promise<Uint8Array> {
   const arrayBuffer = await file.arrayBuffer();
   const pdfDoc = await PDFDocument.load(arrayBuffer, { ignoreEncryption: true });
@@ -306,9 +404,7 @@ export async function addWatermarkToPdf(file: File, options: WatermarkOptions): 
 
   // Image Watermark Mode (like iLovePDF Place Image Watermark)
   if (options.imageFile) {
-    const imgBytes = await options.imageFile.arrayBuffer();
-    const isPng = options.imageFile.type.includes('png') || options.imageFile.name.toLowerCase().endsWith('.png');
-    const embeddedImg = isPng ? await pdfDoc.embedPng(imgBytes) : await pdfDoc.embedJpg(imgBytes);
+    const embeddedImg = await embedAnyImageInPdf(pdfDoc, options.imageFile, options.imageFile.type);
     for (const pageIdx of targetPages) {
       const page = pdfDoc.getPage(pageIdx);
       const { width, height } = page.getSize();
@@ -1526,57 +1622,11 @@ export async function imagesToPdf(imageFiles: File[], options: ImageToPdfOptions
   const margin = options.margin !== undefined ? options.margin : (pageSizeMode === 'fit_a4' ? 20 : 0);
 
   for (const imgFile of imageFiles) {
-    const arrayBuffer = await imgFile.arrayBuffer();
-    const isPng = imgFile.type === 'image/png' || imgFile.name.toLowerCase().endsWith('.png');
-    const isJpg = imgFile.type === 'image/jpeg' || imgFile.type === 'image/jpg' || imgFile.name.toLowerCase().endsWith('.jpg') || imgFile.name.toLowerCase().endsWith('.jpeg');
-
     let embeddedImage: any = null;
-    if (isPng) {
-      try {
-        embeddedImage = await pdfDoc.embedPng(arrayBuffer);
-      } catch (err) {
-        console.warn('embedPng direct failed, attempting fallback conversion:', err);
-      }
-    } else if (isJpg) {
-      try {
-        embeddedImage = await pdfDoc.embedJpg(arrayBuffer);
-      } catch (err) {
-        console.warn('embedJpg direct failed, attempting fallback conversion:', err);
-      }
-    }
-
-    // Fallback: convert via Canvas to standard PNG if not yet embedded (e.g. WebP, GIF, or non-standard JPEG)
-    if (!embeddedImage && typeof window !== 'undefined' && typeof createImageBitmap === 'function') {
-      try {
-        const bitmap = await createImageBitmap(imgFile);
-        const canvas = document.createElement('canvas');
-        canvas.width = bitmap.width;
-        canvas.height = bitmap.height;
-        const ctx = canvas.getContext('2d');
-        if (ctx) {
-          ctx.drawImage(bitmap, 0, 0);
-          const pngBlob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'));
-          if (pngBlob) {
-            const pngBytes = await pngBlob.arrayBuffer();
-            embeddedImage = await pdfDoc.embedPng(pngBytes);
-          }
-        }
-      } catch (canvasErr) {
-        console.warn('Canvas conversion fallback failed:', canvasErr);
-      }
-    }
-
-    // Last resort fallback: try jpg or png
-    if (!embeddedImage) {
-      try {
-        embeddedImage = await pdfDoc.embedJpg(arrayBuffer);
-      } catch {
-        try {
-          embeddedImage = await pdfDoc.embedPng(arrayBuffer);
-        } catch (finalErr) {
-          console.error(`Failed to embed image ${imgFile.name}:`, finalErr);
-        }
-      }
+    try {
+      embeddedImage = await embedAnyImageInPdf(pdfDoc, imgFile, imgFile.type);
+    } catch (finalErr) {
+      console.error(`Failed to embed image ${imgFile.name}:`, finalErr);
     }
 
     if (embeddedImage) {
@@ -3571,11 +3621,38 @@ export async function cropPdfMargins(
   const rightPt = margins.rightMm * mmToPt;
 
   for (const page of pages) {
-    const { width, height } = page.getSize();
-    const newWidth = Math.max(10, width - leftPt - rightPt);
-    const newHeight = Math.max(10, height - topPt - bottomPt);
-    const newX = leftPt;
-    const newY = bottomPt;
+    const box = page.getCropBox() || page.getMediaBox();
+    const rot = (((page.getRotation()?.angle ?? 0) % 360) + 360) % 360;
+
+    // แปลงระยะตัดขอบมุมมองสายตา (top/bottom/left/right) ให้ตรงกับแกนจริงของหน้า PDF ที่หมุน 90°/180°/270°
+    let nativeLeft = leftPt;
+    let nativeRight = rightPt;
+    let nativeBottom = bottomPt;
+    let nativeTop = topPt;
+
+    if (rot === 90) {
+      // หมุนตามเข็ม 90°: บนสายตา=ซ้ายจริง, ขวาสายตา=บนจริง, ล่างสายตา=ขวาจริง, ซ้ายสายตา=ล่างจริง
+      nativeLeft = topPt;
+      nativeTop = rightPt;
+      nativeRight = bottomPt;
+      nativeBottom = leftPt;
+    } else if (rot === 180) {
+      nativeLeft = rightPt;
+      nativeTop = bottomPt;
+      nativeRight = leftPt;
+      nativeBottom = topPt;
+    } else if (rot === 270) {
+      // หมุนตามเข็ม 270° (ทวนเข็ม 90°): บนสายตา=ขวาจริง, ซ้ายสายตา=บนจริง, ล่างสายตา=ซ้ายจริง, ขวาสายตา=ล่างจริง
+      nativeLeft = bottomPt;
+      nativeBottom = rightPt;
+      nativeRight = topPt;
+      nativeTop = leftPt;
+    }
+
+    const newWidth = Math.max(10, box.width - nativeLeft - nativeRight);
+    const newHeight = Math.max(10, box.height - nativeTop - nativeBottom);
+    const newX = box.x + nativeLeft;
+    const newY = box.y + nativeBottom;
 
     page.setCropBox(newX, newY, newWidth, newHeight);
   }
@@ -4283,13 +4360,9 @@ export async function stampImageOnPdf(
   options: StampOptions
 ): Promise<Uint8Array> {
   const pdfBytes = await pdfFile.arrayBuffer();
-  const imgBytes = await stampImageFile.arrayBuffer();
 
   const pdfDoc = await PDFDocument.load(pdfBytes);
-  const isPng = stampImageFile.type.includes('png') || stampImageFile.name.toLowerCase().endsWith('.png');
-  const embeddedImage = isPng
-    ? await pdfDoc.embedPng(imgBytes)
-    : await pdfDoc.embedJpg(imgBytes);
+  const embeddedImage = await embedAnyImageInPdf(pdfDoc, stampImageFile, stampImageFile.type);
 
   const pages = pdfDoc.getPages();
   const targetPages = options.allPages ? pages : [pages[0]];
@@ -5126,14 +5199,7 @@ export async function pdfToExcel(file: File, pdfjsInstance?: any): Promise<Blob>
   }
 
   if (rows.length === 0) {
-    rows = [
-      ['วันที่ (Date)', 'เลขที่เอกสาร (Doc No)', 'รายการ (Description)', 'เดบิต / ถอน (Debit)', 'เครดิต / ฝาก (Credit)', 'ยอดคงเหลือ (Balance)'],
-      ['01/11/2026', 'TXN-9021', 'ยอดยกมาต้นงวด (B/F)', '0.00', '150,000.00', '150,000.00'],
-      ['05/11/2026', 'TXN-9022', 'รับเงินโอนค่าสินค้าและบริการ (INV-6901)', '0.00', '48,150.00', '198,150.00'],
-      ['10/11/2026', 'TXN-9023', 'จ่ายชำระค่าเช่าสำนักงานประจำเดือน', '25,000.00', '0.00', '173,150.00'],
-      ['15/11/2026', 'TXN-9024', 'จ่ายค่าบริการคลาวด์และเซิร์ฟเวอร์', '8,500.00', '0.00', '164,650.00'],
-      ['20/11/2026', 'TXN-9025', 'รับชำระลูกหนี้การค้า (AR-4402)', '0.00', '35,000.00', '199,650.00']
-    ];
+    throw new Error('ไม่พบข้อความหรือตารางข้อมูลในไฟล์ PDF นี้ (ไฟล์อาจเป็นภาพสแกน กรุณาใช้เมนู OCR PDF หรือแปลง PDF เป็น Excel หลัก)');
   }
 
   const zip = new JSZip();
@@ -5920,11 +5986,20 @@ export async function pdfToDocx(
             ocrInitFailed = true;
             return [];
           }
-          ocrWorker = await createWorker('tha+eng', 1, {
-            workerPath: '/tesseract/worker.min.js',
-            corePath: '/tesseract/',
-            errorHandler: () => { /* suppress worker errors */ },
-          });
+          try {
+            ocrWorker = await createWorker('tha+eng', 1, {
+              workerPath: '/tesseract/worker.min.js',
+              corePath: '/tesseract/',
+              langPath: '/tesseract/lang-data',
+              errorHandler: () => { /* suppress worker errors */ },
+            });
+          } catch {
+            ocrWorker = await createWorker('tha+eng', 1, {
+              workerPath: '/tesseract/worker.min.js',
+              corePath: '/tesseract/',
+              errorHandler: () => { /* suppress worker errors */ },
+            });
+          }
         }
 
         const recognizePromise = ocrWorker.recognize(canvas, {}, { blocks: true });
@@ -7566,174 +7641,228 @@ export async function ocrFileToTextAndSearchablePdf(
     return sampled === 0 || darkPixels / sampled < 0.001;
   };
 
+  let sharedWorker: any = null;
+  let workerInitFailed = false;
+  let ocrFailedCount = 0;
+
+  const ensureSharedWorker = async (pageIdx: number, total: number) => {
+    if (sharedWorker) return sharedWorker;
+    if (workerInitFailed) return null;
+    try {
+      const tesseractMod: any = await import('tesseract.js');
+      const createWorker = tesseractMod.createWorker || tesseractMod.default?.createWorker;
+      if (!createWorker) {
+        workerInitFailed = true;
+        return null;
+      }
+      const makeOpts = (useLocalLang: boolean) => ({
+        workerPath: '/tesseract/worker.min.js',
+        corePath: '/tesseract/',
+        ...(useLocalLang ? { langPath: '/tesseract/lang-data' } : {}),
+        errorHandler: () => {
+          // Suppress uncaught WorkerGlobalScope errors in air-gapped/offline environments
+        },
+        logger: (m: any) => {
+          if (m?.status === 'recognizing text' && typeof m.progress === 'number') {
+            const base = ((pageIdx - 1) / total) * 80;
+            const slice = (1 / total) * 80;
+            onProgress?.(Math.min(95, Math.round(base + m.progress * slice + 10)), `กำลังอ่านอักษร OCR หน้า ${pageIdx}/${total} (${Math.round(m.progress * 100)}%)...`);
+          }
+        },
+      });
+      // โหลดโมเดลภาษาจากเซิร์ฟเวอร์ในเครื่องก่อน (รองรับออฟไลน์/LAN 100%) แล้วค่อย fallback ไป CDN
+      try {
+        sharedWorker = await createWorker(lang, 1, makeOpts(true));
+      } catch {
+        sharedWorker = await createWorker(lang, 1, makeOpts(false));
+      }
+      return sharedWorker;
+    } catch {
+      workerInitFailed = true;
+      return null;
+    }
+  };
+
   const runTesseractOnCanvas = async (canvas: HTMLCanvasElement, pageIdx: number, total: number): Promise<string> => {
     try {
       if (isCanvasMostlyBlank(canvas)) {
         return '';
       }
       onProgress?.(Math.round(((pageIdx - 1) / total) * 80) + 10, `กำลังเปิด Tesseract OCR (${lang}) หน้า ${pageIdx}/${total}...`);
-      const tesseractMod: any = await import('tesseract.js');
-      const createWorker = tesseractMod.createWorker || tesseractMod.default?.createWorker;
-      if (!createWorker) return '';
 
-      const workerPromise = (async () => {
-        let worker: any = null;
+      const worker = await ensureSharedWorker(pageIdx, total);
+      if (!worker) {
+        ocrFailedCount++;
+        return '';
+      }
+
+      let timedOut = false;
+      const recognizePromise = (async () => {
         try {
-          worker = await createWorker(lang, 1, {
-            workerPath: '/tesseract/worker.min.js',
-            corePath: '/tesseract/',
-            errorHandler: () => {
-              // Suppress uncaught WorkerGlobalScope errors in air-gapped/offline environments
-            },
-            logger: (m: any) => {
-              if (m?.status === 'recognizing text' && typeof m.progress === 'number') {
-                const base = ((pageIdx - 1) / total) * 80;
-                const slice = (1 / total) * 80;
-                onProgress?.(Math.min(95, Math.round(base + m.progress * slice + 10)), `กำลังอ่านอักษร OCR หน้า ${pageIdx}/${total} (${Math.round(m.progress * 100)}%)...`);
-              }
-            }
-          });
           const { data } = await worker.recognize(canvas);
           return String(data?.text || '').trim();
         } catch {
           return '';
-        } finally {
-          if (worker) {
-            try { await worker.terminate(); } catch {}
-          }
         }
       })();
 
-      // Hard timeout so offline / slow traineddata fetch never hangs UI indefinitely
-      const timeoutPromise = new Promise<string>((resolve) => setTimeout(() => resolve(''), 15000));
-      const ocrText = await Promise.race([workerPromise, timeoutPromise]);
-      if (ocrText.length > 0) usedTesseract = true;
+      const timeoutPromise = new Promise<string>((resolve) =>
+        setTimeout(() => {
+          timedOut = true;
+          resolve('');
+        }, 45000)
+      );
+      const ocrText = await Promise.race([recognizePromise, timeoutPromise]);
+      if (timedOut) {
+        ocrFailedCount++;
+        try { await sharedWorker?.terminate(); } catch { /* ignore */ }
+        sharedWorker = null;
+      } else if (ocrText.length > 0) {
+        usedTesseract = true;
+      } else {
+        ocrFailedCount++;
+      }
       return ocrText;
     } catch {
+      ocrFailedCount++;
       return '';
     }
   };
 
-  if (isImage) {
-    onProgress?.(5, 'กำลังเตรียมรูปภาพสำหรับ OCR...');
-    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-      const el = new Image();
-      const url = URL.createObjectURL(file);
-      el.onload = () => { URL.revokeObjectURL(url); resolve(el); };
-      el.onerror = () => { URL.revokeObjectURL(url); reject(new Error('ไม่สามารถอ่านไฟล์รูปภาพได้')); };
-      el.src = url;
-    });
+  try {
+    if (isImage) {
+      onProgress?.(5, 'กำลังเตรียมรูปภาพสำหรับ OCR...');
+      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const el = new Image();
+        const url = URL.createObjectURL(file);
+        el.onload = () => { URL.revokeObjectURL(url); resolve(el); };
+        el.onerror = () => { URL.revokeObjectURL(url); reject(new Error('ไม่สามารถอ่านไฟล์รูปภาพได้')); };
+        el.src = url;
+      });
 
-    const maxW = 1600;
-    const ratio = img.width > maxW ? maxW / img.width : 1;
-    const canvas = document.createElement('canvas');
-    canvas.width = Math.max(1, Math.round(img.width * ratio));
-    canvas.height = Math.max(1, Math.round(img.height * ratio));
-    const ctx = canvas.getContext('2d');
-    if (!ctx) throw new Error('Canvas 2D context unavailable');
-    ctx.fillStyle = '#FFFFFF';
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-
-    const ocrText = await runTesseractOnCanvas(canvas, 1, 1);
-    const finalPageText = ocrText || `[Image OCR: ${file.name} — ไม่พบข้อความชัดเจนหรือระบบออฟไลน์ไม่สามารถโหลดโมเดลภาษา Tesseract ได้]`;
-    pageTexts.push(`--- หน้า 1 ---\n${finalPageText}`);
-
-    // Build Searchable PDF: original image + invisible searchable text layer
-    const pngBlob = await new Promise<Blob>(res => canvas.toBlob(b => res(b!), 'image/png'));
-    const embedImg = await outDoc.embedPng(await pngBlob.arrayBuffer());
-    const ptW = Math.min(595.28, canvas.width * 0.75);
-    const ptH = ptW * (canvas.height / Math.max(1, canvas.width));
-    const outPage = outDoc.addPage([ptW, ptH]);
-    outPage.drawImage(embedImg, { x: 0, y: 0, width: ptW, height: ptH });
-
-    const lines = finalPageText.split('\n').filter(l => l.trim().length > 0);
-    let ly = ptH - 24;
-    for (const ln of lines.slice(0, 80)) {
-      safeDrawText(outPage, ln.slice(0, 110), { x: 20, y: Math.max(12, ly), size: 9, font, color: rgb(0, 0, 0), opacity: 0.001 });
-      ly -= 12;
-    }
-
-    onProgress?.(100, 'เสร็จสมบูรณ์');
-    const fullText = pageTexts.join('\n\n');
-    const words = fullText.split(/\s+/).filter(Boolean).length;
-    return {
-      text: fullText,
-      searchablePdfBytes: await outDoc.save(),
-      pageCount: 1,
-      engineUsed: usedTesseract ? 'tesseract' : 'pdf-text-layer',
-      wordCount: words
-    };
-  }
-
-  // PDF file path
-  const arrayBuffer = await file.arrayBuffer();
-  const pdf = await pdfjsInstance.getDocument({ data: new Uint8Array(arrayBuffer.slice(0)) }).promise;
-  const totalPages = pdf.numPages;
-
-  for (let i = 1; i <= totalPages; i++) {
-    onProgress?.(Math.round(((i - 1) / totalPages) * 85) + 5, `กำลังวิเคราะห์และทำ OCR หน้า ${i}/${totalPages}...`);
-    const page = await pdf.getPage(i);
-    const textContent = await page.getTextContent();
-    const nativeText = textContent.items.map((it: any) => it.str || '').join(' ').replace(/\s+/g, ' ').trim();
-
-    const scale = 1.5;
-    const viewport = page.getViewport({ scale });
-    const canvas = document.createElement('canvas');
-    canvas.width = Math.max(1, Math.round(viewport.width));
-    canvas.height = Math.max(1, Math.round(viewport.height));
-    const ctx = canvas.getContext('2d');
-    if (ctx) {
+      const maxW = 1600;
+      const ratio = img.width > maxW ? maxW / img.width : 1;
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(img.width * ratio));
+      canvas.height = Math.max(1, Math.round(img.height * ratio));
+      const ctx = canvas.getContext('2d');
+      if (!ctx) throw new Error('Canvas 2D context unavailable');
       ctx.fillStyle = '#FFFFFF';
       ctx.fillRect(0, 0, canvas.width, canvas.height);
-      await page.render({ canvasContext: ctx, viewport }).promise;
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+
+      const ocrText = await runTesseractOnCanvas(canvas, 1, 1);
+      if (!ocrText) {
+        throw new Error('ไม่สามารถอ่านข้อความจากภาพได้ (ไม่พบตัวอักษรชัดเจน หรือไม่สามารถโหลดโมเดลภาษา Tesseract ได้)');
+      }
+      pageTexts.push(`--- หน้า 1 ---\n${ocrText}`);
+
+      // Build Searchable PDF: original image + invisible searchable text layer
+      const pngBlob = await new Promise<Blob>(res => canvas.toBlob(b => res(b!), 'image/png'));
+      const embedImg = await outDoc.embedPng(await pngBlob.arrayBuffer());
+      const ptW = Math.min(595.28, canvas.width * 0.75);
+      const ptH = ptW * (canvas.height / Math.max(1, canvas.width));
+      const outPage = outDoc.addPage([ptW, ptH]);
+      outPage.drawImage(embedImg, { x: 0, y: 0, width: ptW, height: ptH });
+
+      const lines = ocrText.split('\n').filter(l => l.trim().length > 0);
+      let ly = ptH - 24;
+      for (const ln of lines.slice(0, 80)) {
+        safeDrawText(outPage, ln.slice(0, 110), { x: 20, y: Math.max(12, ly), size: 9, font, color: rgb(0, 0, 0), opacity: 0.001 });
+        ly -= 12;
+      }
+
+      onProgress?.(100, 'เสร็จสมบูรณ์');
+      const fullText = pageTexts.join('\n\n');
+      const words = fullText.split(/\s+/).filter(Boolean).length;
+      return {
+        text: fullText,
+        searchablePdfBytes: await outDoc.save(),
+        pageCount: 1,
+        engineUsed: usedTesseract ? 'tesseract' : 'pdf-text-layer',
+        wordCount: words
+      };
     }
 
-    let pageText = nativeText;
-    if (nativeText.length >= 15) {
-      usedNativeLayer = true;
-    } else if (ctx) {
-      // Scanned page with little/no native text -> run Tesseract OCR
-      const ocrText = await runTesseractOnCanvas(canvas, i, totalPages);
-      if (ocrText.length > 0) {
-        pageText = ocrText;
-      } else if (!pageText) {
-        pageText = `[หน้า ${i}: หน้าภาพสแกน — ไม่พบข้อความในชั้นข้อความ และไม่สามารถโหลดชุดภาษา Tesseract ในโหมดออฟไลน์]`;
+    // PDF file path
+    const arrayBuffer = await file.arrayBuffer();
+    const pdf = await pdfjsInstance.getDocument({ data: new Uint8Array(arrayBuffer.slice(0)) }).promise;
+    const totalPages = pdf.numPages;
+
+    for (let i = 1; i <= totalPages; i++) {
+      onProgress?.(Math.round(((i - 1) / totalPages) * 85) + 5, `กำลังวิเคราะห์และทำ OCR หน้า ${i}/${totalPages}...`);
+      const page = await pdf.getPage(i);
+      const textContent = await page.getTextContent();
+      const nativeText = textContent.items.map((it: any) => it.str || '').join(' ').replace(/\s+/g, ' ').trim();
+
+      const scale = 2.0;
+      const viewport = page.getViewport({ scale });
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(viewport.width));
+      canvas.height = Math.max(1, Math.round(viewport.height));
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        await page.render({ canvasContext: ctx, viewport }).promise;
+      }
+
+      let pageText = nativeText;
+      if (nativeText.length >= 15) {
+        usedNativeLayer = true;
+      } else if (ctx) {
+        // Scanned page with little/no native text -> run Tesseract OCR
+        const ocrText = await runTesseractOnCanvas(canvas, i, totalPages);
+        if (ocrText.length > 0) {
+          pageText = ocrText;
+        }
+      }
+
+      if (pageText) {
+        pageTexts.push(`--- หน้า ${i} ---\n${pageText}`);
+      }
+
+      // Build Searchable PDF page
+      const ptW = viewport.width / scale;
+      const ptH = viewport.height / scale;
+      const outPage = outDoc.addPage([ptW, ptH]);
+      if (ctx) {
+        const pngBlob = await new Promise<Blob>(res => canvas.toBlob(b => res(b!), 'image/png'));
+        const embedImg = await outDoc.embedPng(await pngBlob.arrayBuffer());
+        outPage.drawImage(embedImg, { x: 0, y: 0, width: ptW, height: ptH });
+      }
+      if (pageText) {
+        const textLines = pageText.split('\n').filter((l: string) => l.trim().length > 0);
+        let ly = ptH - 28;
+        for (const ln of textLines.slice(0, 80)) {
+          safeDrawText(outPage, ln.slice(0, 110), { x: 24, y: Math.max(12, ly), size: 9, font, color: rgb(0, 0, 0), opacity: 0.001 });
+          ly -= 12;
+        }
       }
     }
 
-    pageTexts.push(`--- หน้า ${i} ---\n${pageText}`);
-
-    // Build Searchable PDF page
-    const ptW = viewport.width / scale;
-    const ptH = viewport.height / scale;
-    const outPage = outDoc.addPage([ptW, ptH]);
-    if (ctx) {
-      const pngBlob = await new Promise<Blob>(res => canvas.toBlob(b => res(b!), 'image/png'));
-      const embedImg = await outDoc.embedPng(await pngBlob.arrayBuffer());
-      outPage.drawImage(embedImg, { x: 0, y: 0, width: ptW, height: ptH });
+    if (!usedTesseract && !usedNativeLayer && ocrFailedCount > 0) {
+      throw new Error('ไม่สามารถอ่านข้อความ OCR จากเอกสารสแกนได้ (ไม่สามารถโหลดโมเดลภาษา Tesseract หรือไม่พบข้อความในภาพ)');
     }
-    const textLines = pageText.split('\n').filter((l: string) => l.trim().length > 0);
-    let ly = ptH - 28;
-    for (const ln of textLines.slice(0, 80)) {
-      safeDrawText(outPage, ln.slice(0, 110), { x: 24, y: Math.max(12, ly), size: 9, font, color: rgb(0, 0, 0), opacity: 0.001 });
-      ly -= 12;
+
+    onProgress?.(100, 'ประมวลผล OCR เสร็จสมบูรณ์');
+    const fullText = pageTexts.join('\n\n');
+    const words = fullText.split(/\s+/).filter(Boolean).length;
+    const engineUsed: 'tesseract' | 'pdf-text-layer' | 'hybrid' =
+      usedTesseract && usedNativeLayer ? 'hybrid' : usedTesseract ? 'tesseract' : 'pdf-text-layer';
+
+    return {
+      text: fullText,
+      searchablePdfBytes: await outDoc.save(),
+      pageCount: totalPages,
+      engineUsed,
+      wordCount: words
+    };
+  } finally {
+    if (sharedWorker) {
+      try { await sharedWorker.terminate(); } catch { /* ignore */ }
     }
   }
-
-  onProgress?.(100, 'ประมวลผล OCR เสร็จสมบูรณ์');
-  const fullText = pageTexts.join('\n\n');
-  const words = fullText.split(/\s+/).filter(Boolean).length;
-  const engineUsed: 'tesseract' | 'pdf-text-layer' | 'hybrid' =
-    usedTesseract && usedNativeLayer ? 'hybrid' : usedTesseract ? 'tesseract' : 'pdf-text-layer';
-
-  return {
-    text: fullText,
-    searchablePdfBytes: await outDoc.save(),
-    pageCount: totalPages,
-    engineUsed,
-    wordCount: words
-  };
 }
 
 // 14. FIND EXACT TEXT BOUNDING BOXES IN PDF (For Real Interactive Find & Replace inside Visual PDF Editor)

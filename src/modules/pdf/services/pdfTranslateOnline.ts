@@ -17,7 +17,94 @@ const CJK_FONT_URL: Partial<Record<TargetLang, string>> = {
   ja: 'https://cdn.jsdelivr.net/npm/@fontsource/noto-sans-jp@5.0.19/files/noto-sans-jp-japanese-400-normal.woff',
 };
 
-export type TranslateEngine = 'google' | 'mymemory' | 'none';
+export type TranslateEngine = 'google' | 'mymemory' | 'offline-dict' | 'none';
+
+/** พจนานุกรมคำศัพท์เอกสารออฟไลน์ (TH <-> EN) ใช้สำรองทันทีเมื่อเครื่องปิดเน็ต/LAN */
+const OFFLINE_EN_TO_TH: Array<[RegExp, string]> = [
+  [/\bTax\s+Invoice\b/gi, 'ใบกำกับภาษี'],
+  [/\bPurchase\s+Order\b/gi, 'ใบสั่งซื้อ'],
+  [/\bDelivery\s+Note\b/gi, 'ใบส่งสินค้า'],
+  [/\bBilling\s+Note\b/gi, 'ใบวางบิล'],
+  [/\bQuotation\b/gi, 'ใบเสนอราคา'],
+  [/\bReceipt\b/gi, 'ใบเสร็จรับเงิน'],
+  [/\bInvoice\b/gi, 'ใบแจ้งหนี้'],
+  [/\bContract\b/gi, 'สัญญา'],
+  [/\bAgreement\b/gi, 'ข้อตกลง'],
+  [/\bConfidential\b/gi, 'เอกสารลับ'],
+  [/\bSample\s+Document\b/gi, 'เอกสารตัวอย่าง'],
+  [/\bDocument\b/gi, 'เอกสาร'],
+  [/\bGrand\s+Total\b/gi, 'ยอดรวมสุทธิ'],
+  [/\bSub\s*total\b/gi, 'รวมเป็นเงิน'],
+  [/\bTotal\s+Amount\b/gi, 'จำนวนเงินรวม'],
+  [/\bTotal\b/gi, 'รวมทั้งหมด'],
+  [/\bAmount\b/gi, 'จำนวนเงิน'],
+  [/\bUnit\s+Price\b/gi, 'ราคาต่อหน่วย'],
+  [/\bPrice\b/gi, 'ราคา'],
+  [/\bQuantity\b/gi, 'จำนวน'],
+  [/\bDescription\b/gi, 'รายละเอียด'],
+  [/\bCustomer\b/gi, 'ลูกค้า'],
+  [/\bCompany\b/gi, 'บริษัท'],
+  [/\bAddress\b/gi, 'ที่อยู่'],
+  [/\bTelephone\b|\bPhone\b/gi, 'โทรศัพท์'],
+  [/\bEmail\b/gi, 'อีเมล'],
+  [/\bDate\b/gi, 'วันที่'],
+  [/\bPage\b/gi, 'หน้า'],
+  [/\bSignature\b/gi, 'ลายเซ็น'],
+  [/\bAuthorized\b/gi, 'ผู้มีอำนาจลงนาม'],
+  [/\bApproved\s+by\b/gi, 'ผู้อนุมัติ'],
+  [/\bPrepared\s+by\b/gi, 'ผู้จัดทำ'],
+  [/\bSummary\b/gi, 'สรุป'],
+  [/\bReport\b/gi, 'รายงาน'],
+  [/\bNote\b|\bRemark\b/gi, 'หมายเหตุ'],
+  [/\bPayment\b/gi, 'การชำระเงิน'],
+  [/\bBalance\b/gi, 'ยอดคงเหลือ'],
+  [/\bAccount\b/gi, 'บัญชี'],
+  [/\bBranch\b/gi, 'สาขา'],
+  [/\bName\b/gi, 'ชื่อ'],
+];
+
+const OFFLINE_TH_TO_EN: Array<[RegExp, string]> = [
+  [/ใบกำกับภาษี/g, 'Tax Invoice'],
+  [/ใบเสนอราคา/g, 'Quotation'],
+  [/ใบเสร็จรับเงิน/g, 'Receipt'],
+  [/ใบแจ้งหนี้/g, 'Invoice'],
+  [/ใบวางบิล/g, 'Billing Note'],
+  [/ใบสั่งซื้อ/g, 'Purchase Order'],
+  [/ใบส่งสินค้า/g, 'Delivery Note'],
+  [/ยอดรวมสุทธิ/g, 'Grand Total'],
+  [/รวมเป็นเงิน/g, 'Subtotal'],
+  [/รวมทั้งหมด/g, 'Total'],
+  [/จำนวนเงิน/g, 'Amount'],
+  [/ราคาต่อหน่วย/g, 'Unit Price'],
+  [/รายละเอียด/g, 'Description'],
+  [/หมายเหตุ/g, 'Remark'],
+  [/วันที่/g, 'Date'],
+  [/ที่อยู่/g, 'Address'],
+  [/โทรศัพท์/g, 'Tel'],
+  [/ชื่อบัญชี/g, 'Account Name'],
+  [/เลขที่บัญชี/g, 'Account No.'],
+  [/สาขา/g, 'Branch'],
+  [/ลายเซ็น/g, 'Signature'],
+  [/ผู้อนุมัติ/g, 'Approved By'],
+  [/เอกสารตัวอย่าง/g, 'Sample Document'],
+  [/เอกสารลับ/g, 'Confidential'],
+  [/หน้า/g, 'Page'],
+];
+
+function translateOfflineFallback(text: string, target: TargetLang): string | null {
+  const rules = target === 'th' ? OFFLINE_EN_TO_TH : target === 'en' ? OFFLINE_TH_TO_EN : null;
+  if (!rules) return null;
+  let out = text;
+  let changed = false;
+  for (const [re, rep] of rules) {
+    const next = out.replace(re, rep);
+    if (next !== out) {
+      out = next;
+      changed = true;
+    }
+  }
+  return changed ? out : null;
+}
 
 /** ล้างผลแปล: แท็กที่บริการแปลแทรกมา (เช่น <g id="4">) และ HTML entity */
 export function cleanTranslation(s: string): string {
@@ -63,10 +150,13 @@ async function myMemory(text: string, target: TargetLang): Promise<string | null
   return typeof out === 'string' && out.trim() && !/MYMEMORY WARNING|QUERY LENGTH LIMIT/i.test(out) ? cleanTranslation(out) : null;
 }
 
-/** ตัวแปลออนไลน์ + บันทึกว่าใช้บริการไหน */
+/** ตัวแปลออนไลน์ + circuit breaker + พจนานุกรมเอกสารออฟไลน์สำรองเมื่อปิดเน็ต/LAN */
 export function createOnlineTranslator(): { translate: Translator; engine: () => TranslateEngine } {
   let engine: TranslateEngine = 'none';
-  let googleDown = false;
+  let googleDown = typeof navigator !== 'undefined' && navigator.onLine === false;
+  let myMemoryDown = googleDown;
+  let myMemoryFailStreak = 0;
+
   const translate: Translator = async (texts, target) => {
     const out: (string | null)[] = texts.map(() => null);
     if (!googleDown) {
@@ -86,9 +176,34 @@ export function createOnlineTranslator(): { translate: Translator; engine: () =>
         return out;
       } catch { googleDown = true; }
     }
-    for (let i = 0; i < texts.length; i++) {
-      if (out[i]) continue;
-      try { out[i] = await myMemory(texts[i], target); if (out[i]) engine = engine === 'google' ? 'google' : 'mymemory'; } catch { /* คงต้นฉบับ */ }
+    if (!myMemoryDown) {
+      for (let i = 0; i < texts.length; i++) {
+        if (out[i]) continue;
+        try {
+          out[i] = await myMemory(texts[i], target);
+          if (out[i]) {
+            myMemoryFailStreak = 0;
+            engine = engine === 'google' ? 'google' : 'mymemory';
+          }
+        } catch {
+          myMemoryFailStreak++;
+          if (myMemoryFailStreak >= 2) {
+            myMemoryDown = true;
+            break;
+          }
+        }
+      }
+    }
+    // โหมดออฟไลน์/LAN: ใช้พจนานุกรมคำศัพท์เอกสารในเครื่องแทน เพื่อไม่ให้ค้างและยังแปลคำสำคัญในเอกสารได้
+    if (googleDown && myMemoryDown) {
+      for (let i = 0; i < texts.length; i++) {
+        if (out[i]) continue;
+        const localHit = translateOfflineFallback(texts[i], target);
+        if (localHit) {
+          out[i] = localHit;
+          if (engine === 'none') engine = 'offline-dict';
+        }
+      }
     }
     return out;
   };
@@ -96,10 +211,10 @@ export function createOnlineTranslator(): { translate: Translator; engine: () =>
 }
 
 const fontCache = new Map<string, Uint8Array>();
-async function loadFont(url: string): Promise<Uint8Array> {
+async function loadFont(url: string, timeoutMs = 10000): Promise<Uint8Array> {
   const hit = fontCache.get(url);
   if (hit) return hit;
-  const res = await fetch(url);
+  const res = await withTimeout(timeoutMs, signal => fetch(url, { signal }));
   if (!res.ok) throw new Error(`โหลดฟอนต์สำหรับภาษาเป้าหมายไม่สำเร็จ (${res.status})`);
   const bytes = new Uint8Array(await res.arrayBuffer());
   fontCache.set(url, bytes);
@@ -134,9 +249,16 @@ export async function translatePdfFileKeepLayout(
   onProgress?.('กำลังโหลดฟอนต์…');
   const sarabun = await loadFont(SARABUN_URL);
   const cjkUrl = CJK_FONT_URL[target];
-  const fontBytes = cjkUrl ? await loadFont(cjkUrl) : sarabun;
+  let fontBytes = sarabun;
+  if (cjkUrl) {
+    try {
+      fontBytes = await loadFont(cjkUrl, 8000);
+    } catch {
+      fontBytes = sarabun; // สำรองในเครื่องเมื่อปิดเน็ต
+    }
+  }
   const tr = createOnlineTranslator();
-  // OCR หน้าภาพสแกน: ตัวอ่าน tesseract ตัวเดียวใช้ทุกหน้า (โหลดเมื่อมีหน้าสแกนจริง)
+  // OCR หน้าภาพสแกน: ตัวอ่าน tesseract ตัวเดียวใช้ทุกหน้า (โหลดโมเดลจากในเครื่องก่อนรองรับออฟไลน์ 100%)
   let worker: any = null;
   const OCR_SCALE = 2;
   const ocrPage = async (i: number): Promise<OcrLine[] | null> => {
@@ -144,7 +266,11 @@ export async function translatePdfFileKeepLayout(
     if (!worker) {
       const mod: any = await import('tesseract.js');
       const createWorker = mod.createWorker || mod.default?.createWorker;
-      worker = await createWorker('tha+eng', 1, { workerPath: '/tesseract/worker.min.js', corePath: '/tesseract/', errorHandler: () => {} });
+      try {
+        worker = await createWorker('tha+eng', 1, { workerPath: '/tesseract/worker.min.js', corePath: '/tesseract/', langPath: '/tesseract/lang-data', errorHandler: () => {} });
+      } catch {
+        worker = await createWorker('tha+eng', 1, { workerPath: '/tesseract/worker.min.js', corePath: '/tesseract/', errorHandler: () => {} });
+      }
     }
     const page = await src.getPage(i + 1);
     const vp = page.getViewport({ scale: OCR_SCALE, rotation: 0 });

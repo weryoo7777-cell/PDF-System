@@ -88,11 +88,8 @@ export class PdfCoordinateEngine {
       const pdfW = norm.uw * rawW;
       const pdfH = norm.vh * rawH;
       const pdfX = originX + norm.u * rawW;
-      // In PDF, y=0 is bottom, so top is originY + rawH
-      // Top of rect in PDF coords = originY + (1.0 - norm.v) * rawH
-      // Bottom of rect in PDF coords = originY + (1.0 - (norm.v + norm.vh)) * rawH
       const pdfY = isTextBaseline
-        ? originY + (1.0 - norm.v) * rawH - (fontSize * 0.8)
+        ? originY + (1.0 - norm.v) * rawH - fontSize * 0.8
         : originY + (1.0 - (norm.v + norm.vh)) * rawH;
 
       return {
@@ -103,54 +100,53 @@ export class PdfCoordinateEngine {
         rotateDegrees: 0,
       };
     } else if (rot === 90) {
-      // 90 deg clockwise rotation in PDF
-      // User screen sees: width = rawH, height = rawW
-      const visibleW = rawH;
-      const visibleH = rawW;
-      const pdfW = norm.uw * visibleW;
-      const pdfH = norm.vh * visibleH;
-      
-      const pdfX = originX + (1.0 - (norm.v + norm.vh)) * visibleH;
-      const pdfY = isTextBaseline
-        ? originY + (1.0 - (norm.u + norm.uw)) * visibleW + (fontSize * 0.2)
-        : originY + (1.0 - (norm.u + norm.uw)) * visibleW;
+      // 90° CW display rotation: visual (U, V) -> native X = originX + V * rawW, Y = originY + U * rawH
+      // With pdf-lib rotate: degrees(90) (CCW), local (+width, +height) maps to native (-height, +width) = visual (+U, -V)
+      const visW = norm.uw * rawH;
+      const visH = norm.vh * rawW;
+      const pdfX = isTextBaseline
+        ? originX + norm.v * rawW + fontSize * 0.8
+        : originX + (norm.v + norm.vh) * rawW;
+      const pdfY = originY + norm.u * rawH;
 
       return {
         x: pdfX,
         y: pdfY,
-        width: pdfH,
-        height: pdfW,
+        width: visW,
+        height: visH,
         rotateDegrees: 90,
       };
     } else if (rot === 180) {
-      const pdfW = norm.uw * rawW;
-      const pdfH = norm.vh * rawH;
-      const pdfX = originX + (1.0 - (norm.u + norm.uw)) * rawW;
+      // 180° CW display rotation: visual (U, V) -> native X = originX + (1 - U) * rawW, Y = originY + V * rawH
+      const visW = norm.uw * rawW;
+      const visH = norm.vh * rawH;
+      const pdfX = originX + (1.0 - norm.u) * rawW;
       const pdfY = isTextBaseline
-        ? originY + norm.v * rawH + (fontSize * 0.8)
-        : originY + norm.v * rawH;
+        ? originY + norm.v * rawH + fontSize * 0.8
+        : originY + (norm.v + norm.vh) * rawH;
 
       return {
         x: pdfX,
         y: pdfY,
-        width: pdfW,
-        height: pdfH,
+        width: visW,
+        height: visH,
         rotateDegrees: 180,
       };
-    } else { // 270 deg
-      const visibleW = rawH;
-      const visibleH = rawW;
-      const pdfW = norm.uw * visibleW;
-      const pdfH = norm.vh * visibleH;
-
-      const pdfX = originX + norm.v * visibleH;
-      const pdfY = originY + norm.u * visibleW;
+    } else {
+      // 270° CW (90° CCW) display rotation: visual (U, V) -> native X = originX + (1 - V) * rawW, Y = originY + (1 - U) * rawH
+      // With pdf-lib rotate: degrees(270) (CCW), local (+width, +height) maps to native (+height, -width) = visual (+U, -V)
+      const visW = norm.uw * rawH;
+      const visH = norm.vh * rawW;
+      const pdfX = isTextBaseline
+        ? originX + (1.0 - norm.v) * rawW - fontSize * 0.8
+        : originX + (1.0 - (norm.v + norm.vh)) * rawW;
+      const pdfY = originY + (1.0 - norm.u) * rawH;
 
       return {
         x: pdfX,
         y: pdfY,
-        width: pdfH,
-        height: pdfW,
+        width: visW,
+        height: visH,
         rotateDegrees: 270,
       };
     }

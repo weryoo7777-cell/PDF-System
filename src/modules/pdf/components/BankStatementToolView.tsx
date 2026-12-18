@@ -218,7 +218,7 @@ export default function BankStatementToolView({ initialFile, onClose }: BankStat
                 ระบบอ่าน Statement แยกรายธนาคาร เป็น Excel
               </h2>
               <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-teal-100 text-teal-800 border border-teal-200">
-                Multi-Bank OCR (ตรวจดุลบัญชีเป๊ะ 100%)
+                Multi-Bank OCR (ตรวจดุลบัญชีอัตโนมัติ)
               </span>
             </div>
             <p className="text-[11px] text-slate-500">
@@ -679,8 +679,15 @@ export default function BankStatementToolView({ initialFile, onClose }: BankStat
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 font-mono">
-                      {statementData.monthly_summaries.map((m: any) => {
+                      {statementData.monthly_summaries.map((m: any, mIdx: number) => {
                         const net = m.credits - m.debits;
+                        const prevBal =
+                          mIdx === 0
+                            ? statementData.summary.beginning_balance
+                            : statementData.monthly_summaries[mIdx - 1].end_bal;
+                        const expectedEnd = Math.round((prevBal + net) * 100) / 100;
+                        const monthDiff = Math.round(Math.abs(expectedEnd - m.end_bal) * 100) / 100;
+                        const monthBalanced = monthDiff <= 0.05;
                         return (
                           <tr key={m.month} className="hover:bg-slate-50">
                             <td className="py-2.5 px-4 text-center font-bold text-slate-800">{m.month}</td>
@@ -698,10 +705,19 @@ export default function BankStatementToolView({ initialFile, onClose }: BankStat
                               {m.end_bal.toLocaleString('en-US', { minimumFractionDigits: 2 })}
                             </td>
                             <td className="py-2.5 px-4 text-center">
-                              <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-md border border-emerald-200">
-                                <CheckCircle2 size={12} />
-                                สมดุล ✓
-                              </span>
+                              {monthBalanced ? (
+                                <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-md border border-emerald-200">
+                                  <CheckCircle2 size={12} />
+                                  สมดุล ✓
+                                </span>
+                              ) : (
+                                <span
+                                  title={`ส่วนต่างงวดนี้ ${monthDiff.toLocaleString('en-US', { minimumFractionDigits: 2 })} บาท`}
+                                  className="inline-flex items-center gap-1 text-[11px] font-bold text-rose-700 bg-rose-50 px-2 py-0.5 rounded-md border border-rose-200"
+                                >
+                                  พบส่วนต่าง
+                                </span>
+                              )}
                             </td>
                           </tr>
                         );
@@ -735,7 +751,7 @@ export default function BankStatementToolView({ initialFile, onClose }: BankStat
                   </div>
                   <div className="flex justify-between py-2 text-sm font-bold text-slate-900 border-t-2 border-slate-300">
                     <span>ยอดคงเหลือคำนวณได้ (Calculated Ending Balance):</span>
-                    <span>฿{(statementData.summary.calculated_ending_balance || statementData.summary.ending_balance).toLocaleString('en-US', { minimumFractionDigits: 2 })}</span>
+                    <span>฿{(statementData.summary.calculated_ending_balance ?? statementData.summary.ending_balance).toLocaleString('en-US', { minimumFractionDigits: 2 })}</span>
                   </div>
                   <div className="flex justify-between py-1.5 border-b border-slate-200 text-slate-700">
                     <span>ยอดคงเหลือจริงที่พิมพ์ในสเตทเมนต์ (Printed Ending Balance):</span>

@@ -8,6 +8,7 @@ import {
   A4, PAGE_BOTTOM, PAGE_TOP, createFormKit, dots, ensureSpace, fillValue, nameInParens, richParagraph, row, text, widthOf,
   type FormKit, type Seg,
 } from './formKit';
+import { embedAnyImageInPdf } from '../pdfToolsCore';
 
 export type Block =
   | { type: 'title'; text: string; subtitle?: string }
@@ -52,8 +53,7 @@ const NAVY = rgb(0.09, 0.29, 0.4);
 
 async function embedLogo(k: FormKit, bytes?: Uint8Array): Promise<PDFImage | null> {
   if (!bytes?.length) return null;
-  const png = bytes[0] === 0x89 && bytes[1] === 0x50;
-  try { return png ? await k.doc.embedPng(bytes) : await k.doc.embedJpg(bytes); } catch { return null; }
+  try { return await embedAnyImageInPdf(k.doc, bytes); } catch { return null; }
 }
 
 /** หัวจดหมาย: โลโก้ซ้าย ชื่อบริษัทตัวหนา ที่อยู่/เลขผู้เสียภาษี/ติดต่อ แล้วเส้นสีหลัก — คืน y ถัดไป */
@@ -64,7 +64,7 @@ function letterhead(k: FormKit, company: CompanyInfo, logo: PDFImage | null): nu
     k.page.drawImage(logo, { x: k.ml, y: top - 52, width: logo.width * s, height: logo.height * s });
   }
   const x = logo ? k.ml + 62 : k.ml;
-  k.page.drawText(company.name || '', { x, y: top - 14, size: 13, font: k.font, color: NAVY });
+  text(k, company.name || '', x, top - 14, { size: 13, bold: true, color: NAVY });
   let y = top - 28;
   const lines = [
     company.address || '',
@@ -132,9 +132,27 @@ function table(k: FormKit, y: number, b: Extract<Block, { type: 'table' }>): num
   return y - 16;
 }
 
-/** ตารางป้าย/ค่า: ป้ายซ้าย (ตัดบรรทัดได้) ช่องจำนวนเงินขวา */
+/** ตารางป้าย/ค่า: ป้ายซ้าย (ตัดบรรทัดอัตโนมัติไม่ล้นเข้าช่องตัวเลข) ช่องจำนวนเงินขวา */
 function kv(k: FormKit, y: number, b: Extract<Block, { type: 'kv' }>): number {
   const W = k.mr - k.ml, valW = 130, lx2 = k.mr - valW;
+  const maxLabelW = lx2 - k.ml - 12;
+  const wrapLabel = (raw: string, size: number): string[] => {
+    if (widthOf(k, raw, size) <= maxLabelW) return [raw];
+    const parts = raw.split(/\s+/);
+    const lines: string[] = [];
+    let cur = '';
+    for (const part of parts) {
+      const cand = cur ? `${cur} ${part}` : part;
+      if (widthOf(k, cand, size) <= maxLabelW) {
+        cur = cand;
+      } else {
+        if (cur) lines.push(cur);
+        cur = part;
+      }
+    }
+    if (cur) lines.push(cur);
+    return lines.length ? lines : [raw];
+  };
   y = ensureSpace(k, y, 40);
   k.page.drawRectangle({ x: k.ml, y: y - 20, width: W, height: 20, color: HEAD_FILL, borderColor: LINE, borderWidth: 0.6 });
   k.page.drawLine({ start: { x: lx2, y }, end: { x: lx2, y: y - 20 }, thickness: 0.6, color: LINE });
@@ -142,43 +160,59 @@ function kv(k: FormKit, y: number, b: Extract<Block, { type: 'kv' }>): number {
   text(k, b.valueLabel ?? 'จำนวนเงิน (บาท)', (lx2 + k.mr) / 2, y - 13.5, { size: 9.5, bold: true, align: 'center' });
   y -= 20;
   for (const item of b.items) {
-    const h = Math.min(20, k.gap - 1);
+    const wrapped = wrapLabel(item, 9.5);
+    const baseH = Math.min(20, k.gap - 1);
+    const h = wrapped.length > 1 ? Math.max(baseH, wrapped.length * 12 + 8) : baseH;
     y = ensureSpace(k, y, h);
     k.page.drawRectangle({ x: k.ml, y: y - h, width: W, height: h, borderColor: LINE, borderWidth: 0.6 });
     k.page.drawLine({ start: { x: lx2, y }, end: { x: lx2, y: y - h }, thickness: 0.6, color: LINE });
-    text(k, item, k.ml + 6, y - h + 6.5, { size: 9.5 });
+    if (wrapped.length === 1) {
+      const fs = widthOf(k, wrapped[0], 9.5) > maxLabelW ? Math.max(7, 9.5 * (maxLabelW / widthOf(k, wrapped[0], 9.5))) : 9.5;
+      text(k, wrapped[0], k.ml + 6, y - h + 6.5, { size: fs });
+    } else {
+      wrapped.forEach((ln, li) => {
+        const fs = widthOf(k, ln, 9) > maxLabelW ? Math.max(7, 9 * (maxLabelW / widthOf(k, ln, 9))) : 9;
+        text(k, ln, k.ml + 6, y - 12 - li * 12, { size: fs });
+      });
+    }
     y -= h;
   }
   return y - 16;
 }
 
-/** ช่องลงชื่อ: ลงชื่อ ……… <ตำแหน่ง> / ( ……… ) [/ ตำแหน่ง ……… ] [/ วันที่ ……… ] */
+/** ช่องลงชื่อ: ลงชื่อ ……… <ตำแหน่ง> / ( ……… ) [/ ตำแหน่ง ……… ] [/ วันที่ ……… ] (จัดกึ่งกลางไม่ล้นช่องแม้ 4 คอลัมน์) */
 function signatureCell(k: FormKit, cx: number, y: number, role: string, o: { withPosition?: boolean; withDate?: boolean }, cellW: number, name?: string): number {
-  const labelW = widthOf(k, 'ลงชื่อ');
-  const roleW = widthOf(k, role);
-  // เส้นยาวสุด 130 ไม่เกินความกว้างช่อง — ถ้าตำแหน่งยาวจนเส้นสั้นเกินไป ย้ายตำแหน่งไปบรรทัดใต้ชื่อ
-  let lineW = Math.min(130, cellW - labelW - roleW - 16);
-  const roleBelow = lineW < 90;
-  if (roleBelow) lineW = Math.min(130, cellW - labelW - 16);
-  const x1 = cx - (labelW + lineW + (roleBelow ? 0 : roleW + 8)) / 2;
-  text(k, 'ลงชื่อ', x1, y);
+  const sigSize = cellW < 130 ? 9.5 : k.size;
+  const labelW = widthOf(k, 'ลงชื่อ', sigSize);
+  const roleW = widthOf(k, role, sigSize);
+  const maxInnerW = Math.max(64, cellW - 12);
+  let lineW = Math.min(130, maxInnerW - labelW - roleW - 10);
+  const roleBelow = lineW < 84 || cellW < 150;
+  if (roleBelow) lineW = Math.max(40, Math.min(130, maxInnerW - labelW - 6));
+  const totalW = labelW + 3 + lineW + (roleBelow ? 0 : 6 + roleW);
+  const x1 = cx - totalW / 2;
+  text(k, 'ลงชื่อ', x1, y, { size: sigSize });
   dots(k, x1 + labelW + 3, x1 + labelW + 3 + lineW, y);
-  if (!roleBelow) text(k, role, x1 + labelW + 6 + lineW, y);
-  let yy = y - 20;
-  nameInParens(k, x1 + labelW - 4, yy, lineW + 14);
-  if (name?.trim()) fillValue(k, name, x1 + labelW + 4, x1 + labelW + lineW + 2, yy, { align: 'center' });
-  if (roleBelow) { yy -= 16; text(k, role, x1 + labelW + 3 + lineW / 2, yy, { align: 'center', size: 10 }); }
+  if (!roleBelow) text(k, role, x1 + labelW + 6 + lineW, y, { size: sigSize });
+  let yy = y - 19;
+  const parenW = Math.min(maxInnerW - 4, lineW + 12);
+  const parenX = cx - parenW / 2;
+  nameInParens(k, parenX, yy, parenW);
+  if (name?.trim()) fillValue(k, name, parenX + 6, parenX + parenW - 6, yy, { align: 'center', size: sigSize });
+  if (roleBelow) { yy -= 16; text(k, role, cx, yy, { align: 'center', size: Math.min(10, sigSize) }); }
   if (o.withPosition) {
-    yy -= 18;
-    const pw = widthOf(k, 'ตำแหน่ง');
-    text(k, 'ตำแหน่ง', x1 + labelW + 3 - pw - 4 + 8, yy);
-    dots(k, x1 + labelW + 10, x1 + labelW + 3 + lineW, yy);
+    yy -= 17;
+    const pw = widthOf(k, 'ตำแหน่ง', sigSize);
+    const px = cx - maxInnerW / 2 + 2;
+    text(k, 'ตำแหน่ง', px, yy, { size: sigSize });
+    dots(k, px + pw + 4, cx + maxInnerW / 2 - 2, yy);
   }
   if (o.withDate) {
-    yy -= 18;
-    const dw = widthOf(k, 'วันที่');
-    text(k, 'วันที่', x1 + labelW + 3 - dw - 4 + 8, yy);
-    dots(k, x1 + labelW + 10, x1 + labelW + 3 + lineW, yy);
+    yy -= 17;
+    const dw = widthOf(k, 'วันที่', sigSize);
+    const dx = cx - maxInnerW / 2 + 2;
+    text(k, 'วันที่', dx, yy, { size: sigSize });
+    dots(k, dx + dw + 4, cx + maxInnerW / 2 - 2, yy);
   }
   return yy;
 }
@@ -235,19 +269,30 @@ export async function generateFormalDocPdf(spec: FormalDocSpec, o: { company?: C
         break;
       case 'checks': {
         const cols = b.cols ?? 2;
-        const colW = (k.mr - k.ml - (b.label ? 0 : 0)) / cols;
+        const leftPad = 14;
+        const colW = (k.mr - k.ml - leftPad) / cols;
         if (b.label) { y = ensureSpace(k, y, G); text(k, b.label, k.ml, y); y -= G; }
         b.items.forEach((it, i) => {
           const c = i % cols;
           if (c === 0) y = ensureSpace(k, y, G);
-          const x = k.ml + 18 + c * colW;
+          const x = k.ml + leftPad + c * colW;
+          const cellRight = x + colW - 6;
           checkbox(k, x, y, !!b.checked?.[i]);
-          // ข้อความในช่องติ๊ก ใส่ช่องกรอกได้ ("อื่น ๆ (ระบุ) ......")
+          // ข้อความในช่องติ๊ก ใส่ช่องกรอกได้ ("อื่น ๆ (ระบุ) ......") พร้อมย่อขนาดไม่ให้ล้นขอบคอลัมน์
           const parts = it.split(/(\.{3,})/).filter(Boolean);
-          let xx = x + 14;
+          let xx = x + 13;
           for (const p of parts) {
-            if (/^\.{3,}$/.test(p)) { const w = Math.min(colW - (xx - x) - 10, p.length * 2.6); dots(k, xx + 2, xx + w, y); xx += w + 4; }
-            else { text(k, p, xx, y); xx += widthOf(k, p); }
+            const avail = Math.max(12, cellRight - xx);
+            if (/^\.{3,}$/.test(p)) {
+              const w = Math.min(avail, p.length * 2.6);
+              if (w >= 8) dots(k, xx + 2, xx + w, y);
+              xx += w + 4;
+            } else {
+              const w0 = widthOf(k, p);
+              const fs = w0 > avail ? Math.max(7, k.size * (avail / w0)) : k.size;
+              text(k, p, xx, y, { size: fs });
+              xx += Math.min(avail, widthOf(k, p, fs));
+            }
           }
           if (c === cols - 1 || i === b.items.length - 1) y -= G;
         });

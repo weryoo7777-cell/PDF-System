@@ -1192,8 +1192,9 @@ export default function PdfTools() {
   const validTool = useMemo(() => {
     if (!toolId) return null;
     const normalized = toolId.replace(/-/g, '_') as ToolType;
-    // รองรับลิงก์เดิม /tools/pdf/organize โดยเปิดเป็นโหมดรวมเป็นหน้าในเครื่องมือรวมไฟล์ PDF
+    // รองรับลิงก์เดิม /tools/pdf/organize -> โหมดรวมเป็นหน้า และ /tools/pdf/burst -> แยก PDF โหมดแตกทุกหน้า
     if (normalized === 'organize') return 'merge' as ToolType;
+    if (normalized === 'burst') return 'split' as ToolType;
     return TOOL_CATALOG.find(t => t.id === normalized) ? normalized : null;
   }, [toolId]);
 
@@ -1212,8 +1213,11 @@ export default function PdfTools() {
   useEffect(() => {
     if (validTool) {
       setActiveTool(validTool);
-      if (toolId?.replace(/-/g, '_') === 'organize') {
+      const rawNorm = toolId?.replace(/-/g, '_');
+      if (rawNorm === 'organize') {
         setMergeMode('pages');
+      } else if (rawNorm === 'burst') {
+        setSplitMode('burst');
       }
     }
   }, [validTool, toolId]);
@@ -2620,6 +2624,11 @@ export default function PdfTools() {
     setCompressResult(null);
     setRepairDiagnosis(null);
     setDeepScanResult(null);
+    if (targetTool === 'burst') {
+      setSplitMode('burst');
+      navigate('/tools/pdf/split');
+      return;
+    }
     navigate(`/tools/pdf/${targetTool}`);
   };
 
@@ -2816,7 +2825,7 @@ export default function PdfTools() {
     try {
       const r = await translatePdfFileKeepLayout(files[0], translateTargetLang as TargetLang, pdfjs, setTranslateProgress);
       if (!r.stats.translated && r.stats.pages > 0 && r.stats.ocrPages === 0 && r.stats.scannedPages === r.stats.pages) throw new Error('อ่านข้อความจากภาพสแกนไม่สำเร็จ (ภาพไม่ชัด หรือโหลดชุดภาษา OCR ไม่ได้) — ลองไฟล์ที่ความละเอียดสูงขึ้น');
-      if (!r.stats.translated) {
+      if (!r.stats.translated || (r.engine === 'none' && r.stats.candidates > 0)) {
         throw new Error(
           r.stats.candidates === 0 && r.stats.keptOriginal > 0
             ? 'ข้อความในไฟล์นี้แทนที่จากต้นทางไม่ได้ (เช่น อยู่ในชั้นที่ใช้ร่วมหลายหน้า) — ระบบจึงไม่แปล เพื่อไม่ให้รูปแบบเพี้ยน'
@@ -5199,9 +5208,13 @@ export default function PdfTools() {
                                       </div>
                                     </div>
                                     <div className="bg-slate-800/90 border border-slate-700/80 rounded-xl p-2.5">
-                                      <div className="text-[10px] text-slate-400">ZIP Headers (PK)</div>
+                                      <div className="text-[10px] text-slate-400">
+                                        {deepScanResult.foundPdfHeaders > 0 ? 'PDF Headers' : 'ZIP Headers (PK)'}
+                                      </div>
                                       <div className="font-mono font-bold text-amber-400 mt-0.5">
-                                        {deepScanResult.foundPkHeaders} จุด
+                                        {deepScanResult.foundPdfHeaders > 0
+                                          ? `${deepScanResult.foundPdfHeaders} จุด`
+                                          : `${deepScanResult.foundPkHeaders} จุด`}
                                       </div>
                                     </div>
                                     <div className="bg-slate-800/90 border border-slate-700/80 rounded-xl p-2.5">
@@ -7429,10 +7442,10 @@ export default function PdfTools() {
               {activeTool === 'stamp_image' && (
                 <div className="space-y-4">
                   <div>
-                    <label className="block text-xs font-bold text-slate-800 mb-1.5">เลือกภาพตรายาง (PNG โปร่งใส หรือ JPG)</label>
+                    <label className="block text-xs font-bold text-slate-800 mb-1.5">เลือกภาพตรายาง (PNG, JPG หรือ WebP)</label>
                     <input
                       type="file"
-                      accept="image/png, image/jpeg"
+                      accept="image/png, image/jpeg, image/webp"
                       onChange={(e) => {
                         const file = e.target.files?.[0];
                         if (file) {
@@ -7705,9 +7718,9 @@ export default function PdfTools() {
                       onChange={(e) => setBarcodeFormat(e.target.value)}
                       className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs bg-white font-bold"
                     >
-                      <option value="code128">CODE 128 (ตัวอักษรและตัวเลข)</option>
-                      <option value="ean13">EAN-13 (สินค้าค้าปลีก 13 หลัก)</option>
-                      <option value="code39">CODE 39 (มาตรฐานอุตสาหกรรม)</option>
+                      <option value="CODE128">CODE 128 (ตัวอักษรและตัวเลข)</option>
+                      <option value="EAN13">EAN-13 (สินค้าค้าปลีก 13 หลัก)</option>
+                      <option value="CODE39">CODE 39 (มาตรฐานอุตสาหกรรม)</option>
                     </select>
                   </div>
                 </div>
@@ -8276,28 +8289,13 @@ export default function PdfTools() {
               {activeTool === 'edit_pdf_text' && (
                 <div className="space-y-3">
                   <div className="p-4 bg-violet-50 rounded-2xl border border-violet-200 text-xs text-violet-900 leading-relaxed">
-                    ✏️ <strong>แก้ไขข้อความใน PDF:</strong> แก้ไขคำผิด ตัวเลข หรือข้อความเดิม โดยระบบจะลบข้อความเดิมและพิมพ์ข้อความใหม่ทับตำแหน่งเดิม
+                    ✏️ <strong>แก้ไขข้อความใน PDF:</strong> เมื่ออัปโหลดไฟล์แล้ว ระบบจะเปิดหน้าต่าง Visual Editor เต็มจอ ให้คลิกแก้ข้อความ ปรับขนาดฟอนต์ และส่งออกได้ทันทีจากแถบเครื่องมือด้านบน
                   </div>
-                  <div>
-                    <label className="block text-xs font-bold text-slate-800 mb-1">หน้าที่ต้องการแก้ไข</label>
-                    <input
-                      type="number"
-                      min="1"
-                      max={numPages || 100}
-                      value={editTextPage}
-                      onChange={(e) => setEditTextPage(Math.max(1, Number(e.target.value)))}
-                      className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs font-mono"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-bold text-slate-800 mb-1">ข้อความใหม่ที่ต้องการใส่แทนที่</label>
-                    <input
-                      type="text"
-                      value={editTextReplacement}
-                      onChange={(e) => setEditTextReplacement(e.target.value)}
-                      placeholder="ระบุข้อความใหม่..."
-                      className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs font-bold"
-                    />
+                  <div className="p-3 bg-white rounded-xl border border-slate-200 text-[11px] text-slate-600 space-y-1.5">
+                    <div className="font-bold text-slate-800">ขั้นตอนใช้งาน:</div>
+                    <p>1. เลือกไฟล์ PDF ที่ต้องการแก้ไขจากพื้นที่ด้านซ้าย</p>
+                    <p>2. คลิกที่บรรทัดข้อความบนหน้ากระดาษเพื่อพิมพ์แก้ไขได้ทันที</p>
+                    <p>3. กดปุ่มส่งออก PDF ด้านบนเพื่อดาวน์โหลดไฟล์ที่แก้ไขแล้ว</p>
                   </div>
                 </div>
               )}
@@ -8305,23 +8303,15 @@ export default function PdfTools() {
 
               {/* RETOUCH WATERMARKS INSPECTOR */}
               {activeTool === 'retouch_watermarks' && (
-                <div className="space-y-4">
+                <div className="space-y-3">
                   <div className="p-4 bg-violet-50 rounded-2xl border border-violet-200 text-xs text-violet-900 leading-relaxed">
-                    🖌️ <strong>รีทัชลบลายน้ำภาพสแกน:</strong> ปรับลบหรือฟอกขาวคราปลายน้ำที่หลอมรวมอยู่ในภาพสแกน โดยยังคงลายเส้นของเอกสารหลักไว้
+                    🖌️ <strong>ซ่อม/รีทัชลบลายน้ำในภาพ:</strong> เมื่ออัปโหลดไฟล์แล้ว ระบบจะเปิดหน้าต่าง Editor เต็มจอพร้อมแถบเครื่องมือแปรงรีทัช/ป้ายขาวให้เลือกปรับแต่งและส่งออกได้ทันที
                   </div>
-                  <div>
-                    <label className="flex justify-between text-xs font-bold text-slate-800 mb-1">
-                      <span>ขนาดแปรงรีทัช:</span>
-                      <span className="font-mono text-violet-600">{retouchBrushSize}px</span>
-                    </label>
-                    <input
-                      type="range"
-                      min="20"
-                      max="120"
-                      value={retouchBrushSize}
-                      onChange={(e) => setRetouchBrushSize(Number(e.target.value))}
-                      className="w-full accent-violet-600 cursor-pointer"
-                    />
+                  <div className="p-3 bg-white rounded-xl border border-slate-200 text-[11px] text-slate-600 space-y-1.5">
+                    <div className="font-bold text-slate-800">ขั้นตอนใช้งาน:</div>
+                    <p>1. เลือกไฟล์ PDF ภาพสแกนที่มีคราบลายน้ำจาง</p>
+                    <p>2. ใช้เครื่องมือรีทัช/ฟอกคราบบนแถบเครื่องมือด้านบนของ Editor</p>
+                    <p>3. กดปุ่มตรวจสอบ &amp; ส่งออกเพื่อบันทึกไฟล์ PDF</p>
                   </div>
                 </div>
               )}

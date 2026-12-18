@@ -620,24 +620,30 @@ export function consolidateRepeatedTextColumns(tableHeaders: string[][], dataRow
 
   for (let c = 0; c < numCols; c++) {
     const hdr = headers[c];
-    // ทำเฉพาะคอลัมน์ข้อความ/ชื่อ (ข้ามคอลัมน์ลำดับ วันที่ รหัสเอกสาร และตัวเลขเงิน)
+    // ทำเฉพาะคอลัมน์ข้อความ/ชื่อ (ข้ามคอลัมน์ลำดับ วันที่ เลขที่เอกสาร รหัส อ้างอิง และตัวเลขเงิน)
     const isCodeOrNum =
       c === 0 ||
-      /ว\s*\.?\s*ด\s*\.?\s*ป|วันที่|เลขที่|เล่มที่|รหัส|มูลค่า|จำนวนเงิน|ภาษี|ราคา|ยอด|date|code|amount|vat|tax/i.test(hdr);
+      /ว\s*\.?\s*ด\s*\.?\s*ป|วันที่|เลขที่|เล่มที่|รหัส|หมายเลข|ใบกำกับ|ลำดับ|อ้างอิง|มูลค่า|จำนวนเงิน|ภาษี|ราคา|ยอด|date|code|inv(?:oice)?|doc(?:ument)?|ref(?:erence)?|\bno\.?\b|\bid\b|amount|vat|tax/i.test(hdr);
     if (isCodeOrNum) continue;
 
-    // ตรวจว่าเป็นคอลัมน์ข้อความที่มีความยาวเฉลี่ย >= 6 อักขระ
+    // ตรวจว่าเป็นคอลัมน์ข้อความที่มีความยาวเฉลี่ย >= 6 อักขระ และไม่ใช่คอลัมน์รหัส/เลขเอกสารที่มีตัวเลขเรียงลำดับ (เช่น IV202610001..004)
     const freq = new Map<string, number>();
     let textCount = 0;
     let totalLen = 0;
+    let codeLikeCount = 0;
     for (const r of dataRows) {
       const v = (r[c] || '').trim();
       if (!v || parseExcelNumber(v).isNumber) continue;
       textCount++;
       totalLen += v.length;
+      if (/\d/.test(v) && !/\s/.test(v) && /^[A-Za-z0-9\-_/.#]+$/.test(v)) {
+        codeLikeCount++;
+      }
       freq.set(v, (freq.get(v) || 0) + 1);
     }
     if (textCount < 3 || totalLen / textCount < 6) continue;
+    // ห้ามยุบคอลัมน์ที่ค่าส่วนใหญ่เป็นรหัส/เลขที่เอกสาร (ป้องกัน IV202610001..004 ถูกยุบเป็นค่าเดียวกัน!)
+    if (codeLikeCount / textCount >= 0.25) continue;
 
     const uniqueVals = Array.from(freq.entries()).map(([text, count]) => ({
       text,
@@ -648,22 +654,30 @@ export function consolidateRepeatedTextColumns(tableHeaders: string[][], dataRow
     uniqueVals.sort((a, b) => b.score - a.score);
 
     const canonicalMap = new Map<string, string>();
-    const clusters: Array<{ canonical: string; key: string }> = [];
+    const clusters: Array<{ canonical: string; key: string; count: number }> = [];
 
     for (const item of uniqueVals) {
       if (item.key.length < 6) continue;
       const maxDist = item.key.length >= 16 ? 3 : item.key.length >= 10 ? 2 : 1;
       let matched: string | null = null;
-      for (const cl of clusters) {
-        if (item.key === cl.key || levenshteinDist(item.key, cl.key, maxDist) <= maxDist) {
-          matched = cl.canonical;
-          break;
+      // อนุญาตให้ยุบเฉพาะค่าที่ปรากฏเพียง 1 ครั้งเข้ากับกลุ่มหลักที่ปรากฏซ้ำ >= 2 ครั้ง
+      // และห้ามยุบหากส่วนที่เป็นตัวเลขต่างกัน (ป้องกันเลขเอกสาร/รหัสลำดับถูกทับ)
+      if (item.count === 1) {
+        const itemDigits = item.key.replace(/\D/g, '');
+        for (const cl of clusters) {
+          if (cl.count < 2) continue;
+          const clDigits = cl.key.replace(/\D/g, '');
+          if (itemDigits !== clDigits) continue;
+          if (item.key === cl.key || levenshteinDist(item.key, cl.key, maxDist) <= maxDist) {
+            matched = cl.canonical;
+            break;
+          }
         }
       }
       if (matched) {
         canonicalMap.set(item.text, matched);
       } else {
-        clusters.push({ canonical: item.text, key: item.key });
+        clusters.push({ canonical: item.text, key: item.key, count: item.count });
       }
     }
 
@@ -1908,20 +1922,29 @@ export async function convertPdfToExcel(
         return { thaEng: null, eng: null };
       }
       if (!ocrWorker) {
-        // โหลดโมเดลภาษาไทยรุ่นความแม่นยำสูง (tessdata_best) ก่อน หากเครือข่ายไม่รองรับจะสลับกลับเป็นรุ่นมาตรฐานอัตโนมัติ
+        // โหลดโมเดลภาษาจากเซิร์ฟเวอร์ในเครื่อง (/tesseract/lang-data) ก่อนเพื่อรองรับออฟไลน์/LAN 100%
         try {
           ocrWorker = await createWorker('tha+eng', 1, {
             workerPath: '/tesseract/worker.min.js',
             corePath: '/tesseract/',
-            langPath: 'https://tessdata.projectnaptha.com/4.0.0_best',
+            langPath: '/tesseract/lang-data',
             errorHandler: () => { /* suppress */ },
           });
         } catch {
-          ocrWorker = await createWorker('tha+eng', 1, {
-            workerPath: '/tesseract/worker.min.js',
-            corePath: '/tesseract/',
-            errorHandler: () => { /* suppress */ },
-          });
+          try {
+            ocrWorker = await createWorker('tha+eng', 1, {
+              workerPath: '/tesseract/worker.min.js',
+              corePath: '/tesseract/',
+              langPath: 'https://tessdata.projectnaptha.com/4.0.0_best',
+              errorHandler: () => { /* suppress */ },
+            });
+          } catch {
+            ocrWorker = await createWorker('tha+eng', 1, {
+              workerPath: '/tesseract/worker.min.js',
+              corePath: '/tesseract/',
+              errorHandler: () => { /* suppress */ },
+            });
+          }
         }
       }
       if (!engWorker) {
@@ -1929,10 +1952,19 @@ export async function convertPdfToExcel(
           engWorker = await createWorker('eng', 1, {
             workerPath: '/tesseract/worker.min.js',
             corePath: '/tesseract/',
+            langPath: '/tesseract/lang-data',
             errorHandler: () => { /* suppress */ },
           });
         } catch {
-          engWorker = null;
+          try {
+            engWorker = await createWorker('eng', 1, {
+              workerPath: '/tesseract/worker.min.js',
+              corePath: '/tesseract/',
+              errorHandler: () => { /* suppress */ },
+            });
+          } catch {
+            engWorker = null;
+          }
         }
       }
       return { thaEng: ocrWorker, eng: engWorker };
@@ -2155,9 +2187,12 @@ export async function convertPdfToExcel(
     consolidateRepeatedTextColumns(sh.tableHeaders, sh.dataRows);
   }
 
+  const totalDataRows = finalSheets.reduce((s, sh) => s + sh.dataRows.length, 0);
+  if (totalDataRows === 0 && !usedDigital && !usedOcr) {
+    throw new Error('ไม่พบตารางข้อมูลข้อความในไฟล์ PDF นี้ (ไฟล์เป็นภาพสแกนและไม่สามารถอ่าน OCR ได้ กรุณาใช้เมนู OCR PDF ก่อนหรือตรวจสอบความคมชัดของภาพ)');
+  }
   onProgress?.('กำลังสร้างไฟล์ Excel (.xlsx) พร้อมจัดรูปแบบและสูตรคำนวณ…');
   const { blob, columnTotals } = await buildStyledExcelWorkbook(finalSheets, { autoSum });
-  const totalDataRows = finalSheets.reduce((s, sh) => s + sh.dataRows.length, 0);
   const maxCols = Math.max(1, ...finalSheets.flatMap(sh => [...sh.tableHeaders, ...sh.dataRows].map(r => r.length)));
 
   return {

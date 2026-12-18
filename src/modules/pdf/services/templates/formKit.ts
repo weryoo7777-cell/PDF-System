@@ -54,14 +54,21 @@ export const widthOf = (k: FormKit, s: string, size = k.size) => {
   try { return k.font.widthOfTextAtSize(s, size); } catch { return s.length * size * 0.5; }
 };
 
-export function text(k: FormKit, s: string, x: number, y: number, o: { size?: number; bold?: boolean; align?: 'left' | 'center' | 'right' } = {}) {
+export function text(
+  k: FormKit,
+  s: string,
+  x: number,
+  y: number,
+  o: { size?: number; bold?: boolean; align?: 'left' | 'center' | 'right'; color?: ReturnType<typeof rgb> } = {}
+) {
   const size = o.size ?? k.size;
+  const col = o.color ?? INK;
   const w = widthOf(k, s, size);
   const left = o.align === 'center' ? x - w / 2 : o.align === 'right' ? x - w : x;
-  const put = () => { try { k.page.drawText(s, { x: left, y, size, font: k.font, color: INK }); } catch { /* ข้าม */ } };
+  const put = () => { try { k.page.drawText(s, { x: left, y, size, font: k.font, color: col }); } catch { /* ข้าม */ } };
   if (!o.bold) { put(); return; }
   // มีแค่ Sarabun Regular — ตัวหนาใช้โหมดเติม + เส้นขอบ (วาดครั้งเดียว คัดลอกข้อความได้ปกติ)
-  k.page.pushOperators(pushGraphicsState(), setTextRenderingMode(TextRenderingMode.FillAndOutline), setLineWidth(size * 0.035), setStrokingColor(INK));
+  k.page.pushOperators(pushGraphicsState(), setTextRenderingMode(TextRenderingMode.FillAndOutline), setLineWidth(size * 0.035), setStrokingColor(col));
   put();
   k.page.pushOperators(popGraphicsState());
 }

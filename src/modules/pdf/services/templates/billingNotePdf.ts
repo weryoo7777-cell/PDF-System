@@ -8,6 +8,7 @@ import { rgb, type PDFImage } from 'pdf-lib';
 import { createFormKit, dots, text, widthOf, type FormKit } from './formKit';
 import { thaiBahtText } from '../thaiBahtText';
 import { formatThaiShortDate } from '../quotationPdf';
+import { embedAnyImageInPdf } from '../pdfToolsCore';
 
 export interface BillingItem { desc: string; amount: number }
 
@@ -68,8 +69,7 @@ function val(k: FormKit, s: string | undefined, x1: number, x2: number, y: numbe
 
 async function embedImage(k: FormKit, bytes?: Uint8Array): Promise<PDFImage | null> {
   if (!bytes?.length) return null;
-  const png = bytes[0] === 0x89 && bytes[1] === 0x50;
-  try { return png ? await k.doc.embedPng(bytes) : await k.doc.embedJpg(bytes); } catch { return null; }
+  try { return await embedAnyImageInPdf(k.doc, bytes); } catch { return null; }
 }
 
 export interface BillingNoteOptions {
@@ -147,17 +147,20 @@ export async function generateBillingNotePdf(o: BillingNoteOptions): Promise<Uin
   if (a2 && c.taxId) { y -= 17; dots(k, lx1, lx2, y); val(k, `เลขประจำตัวผู้เสียภาษี ${c.taxId}`, lx1, lx2, y, 'left', 8.5); }
 
   // ---------------- ตาราง NO. | list | amount ----------------
-  const tTop = y - 20, headH = 22, rowH = 19.5;
+  const tTop = y - 16, headH = 22, totalH = 24;
+  // คำนวณความสูงแถวอัตโนมัติให้มีพื้นที่ว่างด้านล่างพอสำหรับแถวตัวอักษร + หมายเหตุ + ลายเซ็น (ไม่ทับกันเด็ดขาด)
+  const sy = 86;
+  const minBelowTable = 14 + (items.length && total ? 22 : 0) + (d.note?.trim() ? 18 : 0) + 18;
+  const maxTableBodyH = Math.max(180, tTop - headH - totalH - (sy + minBelowTable) - 8);
+  const rowH = Math.min(19.5, maxTableBodyH / BILLING_MAX_ITEMS);
   const noW = 46, amtW = 110;
   const xNo = ML, xList = ML + noW, xAmt = MR - amtW;
   const bodyTop = tTop - headH;
   const bodyBottom = bodyTop - rowH * BILLING_MAX_ITEMS - 8;
-  const totalH = 24;
   // กรอบ + หัวตาราง
   page.drawRectangle({ x: ML, y: tTop - headH, width: MR - ML, height: headH, color: C.primary });
   const head = (s: string, x1: number, x2: number) => {
-    const w = widthOf(k, s, 10);
-    page.drawText(s, { x: (x1 + x2) / 2 - w / 2, y: tTop - headH / 2 - 3.5, size: 10, font: k.font, color: C.white });
+    text(k, s, (x1 + x2) / 2, tTop - headH / 2 - 3.5, { size: 10, align: 'center', color: C.white });
   };
   head('NO.', xNo, xList); head('รายการ  /  list', xList, xAmt); head('จำนวนเงิน  /  amount', xAmt, MR);
   page.drawRectangle({ x: ML, y: bodyBottom - totalH, width: MR - ML, height: tTop - (bodyBottom - totalH), borderColor: C.border, borderWidth: 0.9 });
@@ -197,7 +200,7 @@ export async function generateBillingNotePdf(o: BillingNoteOptions): Promise<Uin
   }
 
   // ---------------- ลายมือชื่อ: ผู้แจ้ง / ผู้จัดทำ / ผู้ตรวจ ----------------
-  const sy = 92, colW = (MR - ML) / 3;
+  const colW = (MR - ML) / 3;
   ['ผู้แจ้ง', 'ผู้จัดทำ', 'ผู้ตรวจ'].forEach((label, i) => {
     const x1 = ML + i * colW + 18, x2 = ML + (i + 1) * colW - 18, mid = (x1 + x2) / 2;
     dots(k, x1, x2, sy);

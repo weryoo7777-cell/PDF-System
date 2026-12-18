@@ -6,6 +6,7 @@
 
 import { PDFDocument, degrees } from 'pdf-lib';
 import { documentRegistry } from './pdfDocumentRegistry';
+import { embedAnyImageInPdf } from './pdfToolsCore';
 
 export interface PageModel {
   id: string;
@@ -204,14 +205,8 @@ export async function buildCustomOrganizedPdf(
     }
 
     if (pageItem.type === 'inserted_image' || registeredDoc.type === 'image') {
-      // Image Page Assembly with Aspect Ratio Preservation
-      const imgBytes = await registeredDoc.file.slice(0).arrayBuffer();
-      const isPng =
-        registeredDoc.file.type.includes('png') ||
-        registeredDoc.fileName.toLowerCase().endsWith('.png');
-      const embeddedImg = isPng
-        ? await mergedPdf.embedPng(imgBytes)
-        : await mergedPdf.embedJpg(imgBytes);
+      // Image Page Assembly with Aspect Ratio Preservation (supports PNG, JPG, WebP, GIF, BMP)
+      const embeddedImg = await embedAnyImageInPdf(mergedPdf, registeredDoc.file, registeredDoc.file.type);
 
       const imgWidth = embeddedImg.width;
       const imgHeight = embeddedImg.height;

@@ -1,5 +1,49 @@
 import { PDFDocument, rgb, degrees, PDFName, PDFString, PDFTextField, PDFCheckBox } from 'pdf-lib';
 import { PdfCoordinateEngine, type NormalizedRect, type PdfBox } from './pdfCoordinateEngine.ts';
+import { embedAnyImageInPdf } from './pdfToolsCore';
+
+/**
+ * วาดเครื่องหมายติ๊กถูก (✓) หรือกากบาท (✗) ด้วยเส้นเวกเตอร์ (drawLine)
+ * ไม่พึ่งฟอนต์ (แก้ปัญหา Sarabun ไม่มี glyph U+2713/U+2717 และแก้ WinAnsi crash 100%)
+ * พร้อมรองรับการหมุนหน้า PDF 0° / 90° / 180° / 270°
+ */
+function drawVectorCheckOrCross(
+  page: any,
+  type: 'checkmark' | 'cross',
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  rotateDeg: number,
+  color: any
+) {
+  const rad = (rotateDeg * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const side = Math.max(8, Math.min(width, height));
+  const offX = Math.max(0, (width - side) / 2);
+  const offY = Math.max(0, (height - side) / 2);
+  const mapPt = (lx: number, ly: number) => ({
+    x: x + (offX + lx) * cos - (offY + ly) * sin,
+    y: y + (offX + lx) * sin + (offY + ly) * cos,
+  });
+  const thickness = Math.max(1.6, Math.min(4.5, side * 0.14));
+
+  if (type === 'checkmark') {
+    const p1 = mapPt(side * 0.14, side * 0.48);
+    const p2 = mapPt(side * 0.42, side * 0.18);
+    const p3 = mapPt(side * 0.88, side * 0.82);
+    page.drawLine({ start: p1, end: p2, thickness, color });
+    page.drawLine({ start: p2, end: p3, thickness, color });
+  } else {
+    const a1 = mapPt(side * 0.18, side * 0.18);
+    const a2 = mapPt(side * 0.82, side * 0.82);
+    const b1 = mapPt(side * 0.18, side * 0.82);
+    const b2 = mapPt(side * 0.82, side * 0.18);
+    page.drawLine({ start: a1, end: a2, thickness, color });
+    page.drawLine({ start: b1, end: b2, thickness, color });
+  }
+}
 
 export type FormEntryType = 'text' | 'checkmark' | 'cross' | 'date' | 'signature' | 'digits' | 'stamp' | 'redact' | 'whiteout';
 
@@ -273,6 +317,7 @@ export async function exportFilledPdf(
           width: pt.width,
           height: pt.height,
           color: rgb(1, 1, 1),
+          rotate: degrees(pt.rotateDegrees),
         });
       } else if (entry.type === 'text' || entry.type === 'date') {
         const textToDraw = entry.text || '';
@@ -327,13 +372,16 @@ export async function exportFilledPdf(
         const pt = PdfCoordinateEngine.normalizedToPdfPoints(entry.norm, box, true, fontSize);
         const cellCount = Math.max(rawText.length, 13);
         const cellWidth = pt.width / cellCount;
+        const rad = (pt.rotateDegrees * Math.PI) / 180;
+        const cosR = Math.cos(rad);
+        const sinR = Math.sin(rad);
 
         for (let cIdx = 0; cIdx < rawText.length; cIdx++) {
           const char = rawText[cIdx];
-          const charX = pt.x + (cIdx * cellWidth) + (cellWidth * 0.25);
+          const offsetAlongX = (cIdx * cellWidth) + (cellWidth * 0.25);
           page.drawText(char, {
-            x: charX,
-            y: pt.y,
+            x: pt.x + offsetAlongX * cosR,
+            y: pt.y + offsetAlongX * sinR,
             size: fontSize,
             font: embeddedFont || undefined,
             color,
@@ -357,28 +405,21 @@ export async function exportFilledPdf(
             continue;
           } catch {}
         }
-        const symbol = entry.type === 'checkmark' ? '✓' : '✗';
-        const pt = PdfCoordinateEngine.normalizedToPdfPoints(entry.norm, box, true, fontSize);
-        page.drawText(symbol, {
-          x: pt.x,
-          y: pt.y,
-          size: fontSize * 1.2,
-          font: embeddedFont || undefined,
-          color,
-          rotate: degrees(pt.rotateDegrees),
-        });
+        const pt = PdfCoordinateEngine.normalizedToPdfPoints(entry.norm, box, false, fontSize);
+        const symW = Math.max(pt.width, fontSize * 1.1);
+        const symH = Math.max(pt.height, fontSize * 1.1);
+        drawVectorCheckOrCross(page, entry.type, pt.x, pt.y, symW, symH, pt.rotateDegrees, color);
       } else if (entry.type === 'signature' || entry.type === 'stamp') {
         if (!entry.imageBase64) continue;
         try {
+          const mimeMatch = entry.imageBase64.match(/^data:([^;]+);base64,/i);
+          const mimeHint = mimeMatch ? mimeMatch[1] : 'image/png';
           const base64Data = entry.imageBase64.includes(',')
             ? entry.imageBase64.split(',')[1]
             : entry.imageBase64;
           
           const imageBytes = Uint8Array.from(atob(base64Data), c => c.charCodeAt(0));
-          const isJpg = entry.imageBase64.startsWith('data:image/jpeg') || entry.imageBase64.startsWith('data:image/jpg');
-          const embeddedImage = isJpg
-            ? await pdfDoc.embedJpg(imageBytes)
-            : await pdfDoc.embedPng(imageBytes);
+          const embeddedImage = await embedAnyImageInPdf(pdfDoc, imageBytes, mimeHint);
 
           const pt = PdfCoordinateEngine.normalizedToPdfPoints(entry.norm, box, false, fontSize);
 
@@ -401,6 +442,7 @@ export async function exportFilledPdf(
           width: pt.width,
           height: pt.height,
           color: rgb(0, 0, 0),
+          rotate: degrees(pt.rotateDegrees),
         });
       }
     }
@@ -435,14 +477,16 @@ export async function exportFilledPdf(
               if (targetPage && rect) {
                 if (field instanceof PDFCheckBox) {
                   if (val) {
-                    const checkFs = Math.max(8, Math.min(rect.height * 0.8, 14));
-                    targetPage.drawText('✓', {
-                      x: rect.x + Math.max(1, (rect.width - checkFs) / 2),
-                      y: rect.y + Math.max(1, (rect.height - checkFs) / 2),
-                      size: checkFs,
-                      font: embeddedFont || undefined,
-                      color: rgb(0, 0, 0),
-                    });
+                    drawVectorCheckOrCross(
+                      targetPage,
+                      'checkmark',
+                      rect.x,
+                      rect.y,
+                      Math.max(8, rect.width),
+                      Math.max(8, rect.height),
+                      0,
+                      rgb(0, 0, 0)
+                    );
                   }
                 } else {
                   const strVal = String(val);
