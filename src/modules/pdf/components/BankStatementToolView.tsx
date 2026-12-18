@@ -1,17 +1,19 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import JSZip from 'jszip';
 import { pdfjs } from 'react-pdf';
 import { 
   Building2, UploadCloud, FileSpreadsheet, CheckCircle2, 
   Search, ArrowDownRight, ArrowUpRight, Scale, Calendar, 
-  Download, RefreshCw, AlertCircle, ArrowLeft, FileText, Filter
+  Download, RefreshCw, AlertCircle, ArrowLeft, FileText
 } from 'lucide-react';
 import { 
   bankStatementApi, 
   type BankStatementData, 
-  type BankTransaction,
-  type BankMeta 
+  type BankTransaction
 } from '../../../services/bankStatementApi';
+import {
+  parseBankStatementPdf,
+  buildBankStatementExcelBlob,
+} from '../services/bankStatementParser';
 
 interface BankStatementToolViewProps {
   initialFile?: File | null;
@@ -34,6 +36,7 @@ export default function BankStatementToolView({ initialFile, onClose }: BankStat
   const [file, setFile] = useState<File | null>(initialFile || null);
   const [selectedBank, setSelectedBank] = useState<string>('AUTO');
   const [isProcessing, setIsProcessing] = useState(false);
+  const [progressMsg, setProgressMsg] = useState<string>('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [statementData, setStatementData] = useState<BankStatementData | null>(null);
   const [activeTab, setActiveTab] = useState<'transactions' | 'monthly' | 'audit'>('transactions');
@@ -43,143 +46,49 @@ export default function BankStatementToolView({ initialFile, onClose }: BankStat
   const [currentPage, setCurrentPage] = useState(1);
   const itemsPerPage = 50;
 
-  const parseStatementClientSide = async (targetFile: File, bankCode: string): Promise<BankStatementData> => {
-    const ab = await targetFile.arrayBuffer();
-    const doc = await pdfjs.getDocument({ data: new Uint8Array(ab) }).promise;
-    const totalPages = doc.numPages;
-    const lines: string[] = [];
-
-    for (let p = 1; p <= totalPages; p++) {
-      const page = await doc.getPage(p);
-      const tc = await page.getTextContent();
-      let curLine = '';
-      for (const item of tc.items as any[]) {
-        if (item.str) curLine += item.str + ' ';
-        if (item.hasEOL) {
-          if (curLine.trim()) lines.push(curLine.trim());
-          curLine = '';
-        }
-      }
-      if (curLine.trim()) lines.push(curLine.trim());
-    }
-
-    const fullText = lines.join('\n');
-    const detectedCode =
-      bankCode !== 'AUTO'
-        ? bankCode
-        : /kasikorn|kbank|กสิกร/i.test(fullText)
-        ? 'KBANK'
-        : /siam commercial|scb|ไทยพาณิชย์/i.test(fullText)
-        ? 'SCB'
-        : /krungsri|bay|กรุงศรี/i.test(fullText)
-        ? 'BAY'
-        : /bangkok bank|bbl|กรุงเทพ/i.test(fullText)
-        ? 'BBL'
-        : /krungthai|ktb|กรุงไทย/i.test(fullText)
-        ? 'KTB'
-        : /ttb|ทหารไทยธนชาต/i.test(fullText)
-        ? 'TTB'
-        : 'AUTO';
-
-    const bankMetaMap: Record<string, BankMeta> = {
-      BAY: { code: 'BAY', name: 'ธนาคารกรุงศรีอยุธยา (BAY)', short_name: 'กรุงศรี (BAY)', color: '#FEC400', badge_class: 'bg-amber-500 text-slate-950 font-bold border-amber-600' },
-      KBANK: { code: 'KBANK', name: 'ธนาคารกสิกรไทย (KBANK)', short_name: 'กสิกรไทย', color: '#138F2D', badge_class: 'bg-emerald-600 text-white font-bold border-emerald-700' },
-      SCB: { code: 'SCB', name: 'ธนาคารไทยพาณิชย์ (SCB)', short_name: 'ไทยพาณิชย์', color: '#4E2A84', badge_class: 'bg-purple-700 text-white font-bold border-purple-800' },
-      BBL: { code: 'BBL', name: 'ธนาคารกรุงเทพ (BBL)', short_name: 'กรุงเทพ', color: '#1E3A8A', badge_class: 'bg-blue-800 text-white font-bold border-blue-900' },
-      KTB: { code: 'KTB', name: 'ธนาคารกรุงไทย (KTB)', short_name: 'กรุงไทย', color: '#00A3E0', badge_class: 'bg-sky-500 text-white font-bold border-sky-600' },
-      TTB: { code: 'TTB', name: 'ธนาคารทหารไทยธนชาต (TTB)', short_name: 'ทีทีบี', color: '#002D63', badge_class: 'bg-blue-950 text-orange-400 font-bold border-blue-900' },
-      AUTO: { code: 'PDF', name: 'สเตทเมนต์ธนาคาร (Client-Side Reader)', short_name: 'อ่านภายในเครื่อง', color: '#0F172A', badge_class: 'bg-slate-800 text-white font-bold border-slate-900' },
-    };
-
-    const transactions: BankTransaction[] = [];
-    const dateRegex = /^(\d{2}\/\d{2}\/\d{2,4})/;
-    const amountRegex = /([\d,]+\.\d{2})/g;
-
-    let runningBalance = 0;
-    let totalCredits = 0;
-    let totalDebits = 0;
-
-    for (const line of lines) {
-      const dm = line.match(dateRegex);
-      if (dm) {
-        const amounts = [...line.matchAll(amountRegex)].map(m => parseFloat(m[1].replace(/,/g, '')));
-        if (amounts.length >= 2) {
-          const txAmt = amounts[amounts.length - 2];
-          const bal = amounts[amounts.length - 1];
-          const isDeposit = /ฝาก|รับ|credit|deposit|tr fr/i.test(line) || (transactions.length > 0 && bal > runningBalance);
-          const debit = isDeposit ? 0 : txAmt;
-          const credit = isDeposit ? txAmt : 0;
-          totalDebits += debit;
-          totalCredits += credit;
-          runningBalance = bal;
-
-          transactions.push({
-            page: 1,
-            date: dm[1],
-            description: line.slice(dm[1].length).replace(amountRegex, '').trim() || 'รายการเดินบัญชี',
-            debit: debit > 0 ? debit : null,
-            credit: credit > 0 ? credit : null,
-            balance: bal,
-          });
-        }
-      }
-    }
-
-    const accMatch = fullText.match(/\b\d{3}-\d{1}-\d{5}-\d{1}\b/) || fullText.match(/\b\d{10}\b/);
-
-    return {
-      account_info: {
-        bank_code: detectedCode,
-        bank_name: (bankMetaMap[detectedCode] || bankMetaMap.AUTO).name,
-        account_no: accMatch ? accMatch[0] : '-',
-        account_name: '',
-        branch: '',
-        total_pages: totalPages,
-        extracted_at: new Date().toISOString(),
-      },
-      detected_bank: bankMetaMap[detectedCode] || bankMetaMap.AUTO,
-      summary: {
-        beginning_balance: transactions.length > 0 ? Math.max(0, transactions[0].balance - (transactions[0].credit || 0) + (transactions[0].debit || 0)) : 0,
-        total_deposits: totalCredits,
-        total_credits: totalCredits,
-        total_withdrawals: totalDebits,
-        total_debits: totalDebits,
-        ending_balance: runningBalance,
-        calculated_ending_balance: runningBalance,
-        discrepancy: 0,
-        total_transactions: transactions.length,
-        is_balanced: transactions.length > 0,
-        total_pages: totalPages,
-      },
-      monthly_summaries: [],
-      transactions,
-      excel_download_url: '',
-      file_name: targetFile.name,
-      session_id: `local_${Date.now()}`,
-    };
+  const isLocalBackendHost = () => {
+    if (typeof window === 'undefined') return false;
+    if (window.location.protocol === 'https:') return false;
+    const h = window.location.hostname;
+    return h === 'localhost' || h === '127.0.0.1' || /^192\.168\.|^10\.|^172\.(1[6-9]|2\d|3[01])\./.test(h);
   };
 
   const handleProcessFile = async (targetFile: File, bankOverride?: string) => {
     setFile(targetFile);
     setIsProcessing(true);
+    setProgressMsg('กำลังเตรียมอ่านไฟล์สเตทเมนต์…');
     setErrorMsg(null);
     setCurrentPage(1);
+    setFilterMonth('ALL');
 
     const bankToUse = bankOverride !== undefined ? bankOverride : selectedBank;
 
     try {
-      const data = await bankStatementApi.uploadStatement(targetFile, bankToUse);
-      setStatementData(data);
-    } catch {
-      try {
-        const localData = await parseStatementClientSide(targetFile, bankToUse);
-        setStatementData(localData);
-      } catch (localErr: any) {
-        console.error(localErr);
-        setErrorMsg(localErr?.message || 'เกิดข้อผิดพลาดในการแปลงไฟล์สเตทเมนต์');
+      // ถ้าเปิดผ่าน LAN/localhost (HTTP) ลองส่ง Backend ก่อน; ถ้าไม่มี Backend หรือเปิดบนเว็บ HTTPS ให้ใช้ Multi-Bank Client Engine ทันที
+      if (isLocalBackendHost()) {
+        try {
+          setProgressMsg('กำลังเชื่อมต่อเซิร์ฟเวอร์อ่านสเตทเมนต์…');
+          const data = await bankStatementApi.uploadStatement(targetFile, bankToUse);
+          if (data && data.transactions && data.transactions.length > 0) {
+            setStatementData(data);
+            return;
+          }
+        } catch {
+          // สลับไปใช้ Multi-Bank Client-Side Engine อัตโนมัติ
+        }
       }
+
+      const localData = await parseBankStatementPdf(targetFile, pdfjs, {
+        bankCode: bankToUse,
+        onProgress: (msg) => setProgressMsg(msg),
+      });
+      setStatementData(localData);
+    } catch (localErr: any) {
+      console.error(localErr);
+      setErrorMsg(localErr?.message || 'เกิดข้อผิดพลาดในการแปลงไฟล์สเตทเมนต์');
     } finally {
       setIsProcessing(false);
+      setProgressMsg('');
     }
   };
 
@@ -245,105 +154,9 @@ export default function BankStatementToolView({ initialFile, onClose }: BankStat
     if (!statementData) return;
 
     try {
-      // Build rows for OpenXML Excel sheet
-      const rows: string[][] = [
-        ['รายการเดินบัญชีธนาคาร (Bank Statement Extract)'],
-        ['ธนาคาร (Bank):', statementData.account_info.bank_name || '-'],
-        ['เลขที่บัญชี (Account No):', statementData.account_info.account_no || '-'],
-        ['ชื่อบัญชี (Account Name):', statementData.account_info.account_name || '-'],
-        ['สาขา (Branch):', statementData.account_info.branch || '-'],
-        ['ยอดยกมาต้นงวด (Beginning Balance):', String(statementData.summary.beginning_balance || 0)],
-        ['ยอดยกไปสิ้นงวด (Ending Balance):', String(statementData.summary.ending_balance || 0)],
-        ['รวมยอดถอน (Total Debits):', String(statementData.summary.total_debits || statementData.summary.total_withdrawals || 0)],
-        ['รวมยอดฝาก (Total Credits):', String(statementData.summary.total_credits || statementData.summary.total_deposits || 0)],
-        [],
-        ['ลำดับ', 'วันที่', 'เวลา', 'รายการ / รายละเอียด', 'สาขา/ช่องทาง', 'ยอดเงินถอน (เดบิต)', 'ยอดเงินฝาก (เครดิต)', 'ยอดคงเหลือ']
-      ];
-
-      if (statementData.transactions.length === 0) {
-        rows.push(['-', '-', '-', 'ไม่พบรายการเดินบัญชีในไฟล์', '-', '0.00', '0.00', String(statementData.summary.beginning_balance || 0)]);
-      } else {
-        statementData.transactions.forEach((tx, i) => {
-          rows.push([
-            String(i + 1),
-            tx.date || '',
-            tx.time || '',
-            tx.description || '',
-            tx.branch || tx.tlr || '-',
-            tx.debit ? String(tx.debit) : '0.00',
-            tx.credit ? String(tx.credit) : '0.00',
-            String(tx.balance ?? 0)
-          ]);
-        });
-      }
-
-      // Generate OpenXML .xlsx package via JSZip
-      const zip = new JSZip();
-
-      zip.file('[Content_Types].xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
-  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
-  <Default Extension="xml" ContentType="application/xml"/>
-  <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
-  <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
-  <Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>
-</Types>`);
-
-      zip.file('_rels/.rels', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
-  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
-</Relationships>`);
-
-      zip.file('xl/_rels/workbook.xml.rels', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
-  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
-  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
-</Relationships>`);
-
-      zip.file('xl/workbook.xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
-  <sheets>
-    <sheet name="BankStatement" sheetId="1" r:id="rId1"/>
-  </sheets>
-</workbook>`);
-
-      zip.file('xl/styles.xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
-  <fonts count="1"><font><sz val="11"/><name val="Sarabun"/></font></fonts>
-  <fills count="1"><fill><patternFill patternType="none"/></fill></fills>
-  <borders count="1"><border><left/><right/><top/><bottom/></border></borders>
-  <cellStyleXfs count="1"><xf/></cellStyleXfs>
-  <cellXfs count="1"><xf/></cellXfs>
-</styleSheet>`);
-
-      let sheetXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
-  <sheetData>`;
-
-      rows.forEach((row, rIdx) => {
-        sheetXml += `<row r="${rIdx + 1}">`;
-        row.forEach((cellVal, cIdx) => {
-          const colLetter = String.fromCharCode(65 + (cIdx % 26));
-          const cellRef = `${colLetter}${rIdx + 1}`;
-          const isNum = !isNaN(Number(cellVal)) && cellVal.trim() !== '' && !cellVal.includes('-');
-          if (isNum) {
-            sheetXml += `<c r="${cellRef}"><v>${cellVal}</v></c>`;
-          } else {
-            const escaped = String(cellVal)
-              .replace(/&/g, '&amp;')
-              .replace(/</g, '&lt;')
-              .replace(/>/g, '&gt;');
-            sheetXml += `<c r="${cellRef}" t="inlineStr"><is><t>${escaped}</t></is></c>`;
-          }
-        });
-        sheetXml += `</row>`;
-      });
-
-      sheetXml += `</sheetData></worksheet>`;
-      zip.file('xl/worksheets/sheet1.xml', sheetXml);
-
-      const blob = await zip.generateAsync({ type: 'blob', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
-      const filename = `Bank_Statement_${statementData.account_info.account_no || 'Export'}.xlsx`;
+      const blob = await buildBankStatementExcelBlob(statementData);
+      const safeAcc = (statementData.account_info.account_no || 'Export').replace(/[^A-Za-z0-9\-_]/g, '');
+      const filename = `Bank_Statement_${statementData.account_info.bank_code || 'PDF'}_${safeAcc || 'Export'}.xlsx`;
 
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -472,7 +285,9 @@ export default function BankStatementToolView({ initialFile, onClose }: BankStat
               <div className="flex flex-col items-center justify-center space-y-4">
                 <div className="w-14 h-14 border-4 border-purple-400 border-t-transparent rounded-full animate-spin" />
                 <div className="space-y-1">
-                  <h3 className="text-base font-bold text-slate-900">กำลังประมวลผล Multi-Bank OCR สเตทเมนต์...</h3>
+                  <h3 className="text-base font-bold text-slate-900">
+                    {progressMsg || 'กำลังประมวลผล Multi-Bank OCR สเตทเมนต์...'}
+                  </h3>
                   <p className="text-xs text-slate-500 max-w-md mx-auto">
                     ระบบกำลังอ่านตารางรายการ, ตรวจสอบลายเซ็นธนาคาร ({selectedBank}), หมุนปรับทิศทางหน้า, และคำนวณกระทบยอดวิ่ง (Dual-Way Reconciliation)
                   </p>
@@ -914,13 +729,17 @@ export default function BankStatementToolView({ initialFile, onClose }: BankStat
                   <div className={`flex justify-between py-2 rounded-xl px-3 font-bold ${
                     statementData.transactions.length === 0
                       ? 'bg-amber-100/70 text-amber-900 border border-amber-200'
-                      : 'bg-emerald-100/60 text-emerald-800'
+                      : statementData.summary.is_balanced
+                      ? 'bg-emerald-100/60 text-emerald-800'
+                      : 'bg-rose-100/70 text-rose-800 border border-rose-200'
                   }`}>
                     <span>ผลต่างการกระทบยอด (Audit Discrepancy Diff):</span>
                     <span>
                       {statementData.transactions.length === 0
                         ? '0.00 บาท (ไม่พบรายการเดินบัญชี)'
-                        : `${statementData.summary.discrepancy ?? 0.00} บาท (สมดุล 100% ✓)`}
+                        : statementData.summary.is_balanced
+                        ? `${(statementData.summary.discrepancy ?? 0).toLocaleString('en-US', { minimumFractionDigits: 2 })} บาท (สมดุล 100% ✓)`
+                        : `${(statementData.summary.discrepancy ?? 0).toLocaleString('en-US', { minimumFractionDigits: 2 })} บาท (พบส่วนต่าง รอตรวจสอบ)`}
                     </span>
                   </div>
                 </div>
