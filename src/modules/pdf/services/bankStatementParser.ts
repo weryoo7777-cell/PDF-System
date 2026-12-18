@@ -114,6 +114,7 @@ export const BANK_META_MAP: Record<string, BankMeta> = {
 // รหัสย่อ (Mnemonic) มาตรฐานของธนาคารกรุงศรีอยุธยา (BAY) และธนาคารไทย
 const MNE_DESC_MAP: Record<string, { desc: string; dir?: 'debit' | 'credit' }> = {
   TW: { desc: 'โอนเงินออก (Transfer Out)', dir: 'debit' },
+  TN: { desc: 'โอนเงินเข้า (Transfer In)', dir: 'credit' },
   TD: { desc: 'โอนเงินเข้า (Transfer In)', dir: 'credit' },
   WN: { desc: 'ถอนเงิน/ชำระค่าสินค้าหรือบริการ', dir: 'debit' },
   WD: { desc: 'ถอนเงินสด (Cash Withdrawal)', dir: 'debit' },
@@ -122,12 +123,12 @@ const MNE_DESC_MAP: Record<string, { desc: string; dir?: 'debit' | 'credit' }> =
   AT: { desc: 'รายการผ่านตู้ ATM' },
   DP: { desc: 'ฝากเงินสด (Cash Deposit)', dir: 'credit' },
   CD: { desc: 'ฝากเงินสด (Cash Deposit)', dir: 'credit' },
-  DN: { desc: 'รับฝากเงิน/โอนเข้า', dir: 'credit' },
+  DN: { desc: 'รับฝากเงิน/เงินโอนเข้า', dir: 'credit' },
   AD: { desc: 'ฝากเงินผ่านตู้ CDM/ATM', dir: 'credit' },
   IN: { desc: 'ดอกเบี้ยรับ (Interest)', dir: 'credit' },
   IT: { desc: 'ดอกเบี้ยรับ (Interest)', dir: 'credit' },
   INT: { desc: 'ดอกเบี้ยรับ (Interest)', dir: 'credit' },
-  WT: { desc: 'ภาษีหัก ณ ที่จ่ายดอกเบี้ย (WHT)', dir: 'debit' },
+  WT: { desc: 'ภาษีหัก ณ ที่จ่ายดอกเบี้ย (Withholding Tax)', dir: 'debit' },
   TX: { desc: 'ภาษีหัก ณ ที่จ่าย (Tax)', dir: 'debit' },
   TAX: { desc: 'ภาษีหัก ณ ที่จ่าย (Tax)', dir: 'debit' },
   FE: { desc: 'ค่าธรรมเนียมธนาคาร (Bank Fee)', dir: 'debit' },
@@ -156,6 +157,97 @@ const MNE_DESC_MAP: Record<string, { desc: string; dir?: 'debit' | 'credit' }> =
   X2: { desc: 'โอนเงินออก/ชำระเงิน', dir: 'debit' },
   ATS: { desc: 'หักบัญชีอัตโนมัติ (ATS)', dir: 'debit' },
 };
+
+// ตารางแปลงรหัสรายการ 4 หลักของธนาคารกรุงศรีอยุธยา (BAY TRAN Code → ประเภท MNE + คำอธิบายมาตรฐาน)
+const BAY_TRAN_MAP: Record<string, { mne: string; desc: string; dir: 'debit' | 'credit' }> = {
+  // 16xx: รายการถอน / โอนออก / ชำระค่าสินค้า (Debit)
+  '1601': { mne: 'WD', desc: 'ถอนเงินสด (Cash Withdrawal)', dir: 'debit' },
+  '1602': { mne: 'WN', desc: 'ถอนเงิน/ชำระค่าสินค้าหรือบริการ', dir: 'debit' },
+  '1603': { mne: 'WD', desc: 'ถอนเงิน/จ่ายเช็ค (Withdrawal)', dir: 'debit' },
+  '1604': { mne: 'WN', desc: 'ถอนเงิน/ชำระค่าสินค้าหรือบริการ', dir: 'debit' },
+  '1610': { mne: 'TW', desc: 'โอนเงินออก (Transfer Out)', dir: 'debit' },
+  '1611': { mne: 'TW', desc: 'โอนเงินออก (Transfer Out)', dir: 'debit' },
+  '1612': { mne: 'TW', desc: 'โอนเงินออก (Transfer Out)', dir: 'debit' },
+  '1613': { mne: 'TW', desc: 'โอนเงินออก (Transfer Out)', dir: 'debit' },
+  '1614': { mne: 'TW', desc: 'โอนเงินออก (Transfer Out)', dir: 'debit' },
+  '1615': { mne: 'TW', desc: 'โอนเงินออก (Transfer Out)', dir: 'debit' },
+  '1616': { mne: 'TW', desc: 'โอนเงินออก (Transfer Out)', dir: 'debit' },
+  '1618': { mne: 'TW', desc: 'โอนเงินออก (Transfer Out)', dir: 'debit' },
+  '1619': { mne: 'TW', desc: 'โอนเงินออก (Transfer Out)', dir: 'debit' },
+  '1620': { mne: 'AT', desc: 'ถอนเงินผ่านตู้ ATM (ATM Withdrawal)', dir: 'debit' },
+  '1621': { mne: 'AT', desc: 'ถอนเงินผ่านตู้ ATM (ATM Withdrawal)', dir: 'debit' },
+  '1622': { mne: 'AT', desc: 'ถอนเงินผ่านตู้ ATM (ATM Withdrawal)', dir: 'debit' },
+  '1630': { mne: 'BP', desc: 'ชำระค่าสินค้า/บริการ (Bill Payment)', dir: 'debit' },
+  '1631': { mne: 'BP', desc: 'ชำระค่าสินค้า/บริการ (Bill Payment)', dir: 'debit' },
+  '1640': { mne: 'FE', desc: 'ค่าธรรมเนียมธนาคาร (Bank Fee)', dir: 'debit' },
+  '1650': { mne: 'FE', desc: 'ค่าธรรมเนียมธนาคาร (Bank Fee)', dir: 'debit' },
+  '1660': { mne: 'WT', desc: 'ภาษีหัก ณ ที่จ่ายดอกเบี้ย (Withholding Tax)', dir: 'debit' },
+  '1670': { mne: 'WT', desc: 'ภาษีหัก ณ ที่จ่ายดอกเบี้ย (Withholding Tax)', dir: 'debit' },
+  '1680': { mne: 'DR', desc: 'รายการหักบัญชี/ปรับปรุงเดบิต (Debit)', dir: 'debit' },
+  '1690': { mne: 'DR', desc: 'รายการหักบัญชี/ปรับปรุงเดบิต (Debit)', dir: 'debit' },
+  // 17xx: รายการฝาก / โอนเข้า / ดอกเบี้ย (Credit)
+  '1701': { mne: 'DP', desc: 'ฝากเงินสด (Cash Deposit)', dir: 'credit' },
+  '1702': { mne: 'DN', desc: 'รับฝากเงิน/เงินโอนเข้าบัญชี', dir: 'credit' },
+  '1703': { mne: 'CL', desc: 'ฝากเช็คเรียกเก็บ (Cheque Deposit)', dir: 'credit' },
+  '1710': { mne: 'TN', desc: 'โอนเงินเข้า (Transfer In)', dir: 'credit' },
+  '1711': { mne: 'TN', desc: 'โอนเงินเข้า (Transfer In)', dir: 'credit' },
+  '1712': { mne: 'TN', desc: 'โอนเงินเข้า (Transfer In)', dir: 'credit' },
+  '1713': { mne: 'TN', desc: 'โอนเงินเข้า (Transfer In)', dir: 'credit' },
+  '1714': { mne: 'TN', desc: 'โอนเงินเข้า (Transfer In)', dir: 'credit' },
+  '1715': { mne: 'TN', desc: 'โอนเงินเข้า (Transfer In)', dir: 'credit' },
+  '1716': { mne: 'TN', desc: 'โอนเงินเข้า (Transfer In)', dir: 'credit' },
+  '1718': { mne: 'TN', desc: 'โอนเงินเข้า (Transfer In)', dir: 'credit' },
+  '1719': { mne: 'TN', desc: 'โอนเงินเข้า (Transfer In)', dir: 'credit' },
+  '1720': { mne: 'AD', desc: 'ฝากเงินผ่านตู้ CDM/ATM', dir: 'credit' },
+  '1721': { mne: 'AD', desc: 'ฝากเงินผ่านตู้ CDM/ATM', dir: 'credit' },
+  '1740': { mne: 'IN', desc: 'ดอกเบี้ยรับ (Interest)', dir: 'credit' },
+  '1750': { mne: 'IN', desc: 'ดอกเบี้ยรับ (Interest)', dir: 'credit' },
+  '1780': { mne: 'CR', desc: 'รายการเครดิต/ปรับปรุงเงินเข้า (Credit)', dir: 'credit' },
+  '1790': { mne: 'CR', desc: 'รายการเครดิต/ปรับปรุงเงินเข้า (Credit)', dir: 'credit' },
+  // กลุ่มรหัสอื่นๆ ของ BAY
+  '1101': { mne: 'DP', desc: 'ฝากเงินสด (Cash Deposit)', dir: 'credit' },
+  '1102': { mne: 'DN', desc: 'รับฝากเงิน/เงินโอนเข้า', dir: 'credit' },
+  '1112': { mne: 'TN', desc: 'โอนเงินเข้า (Transfer In)', dir: 'credit' },
+  '1201': { mne: 'WD', desc: 'ถอนเงินสด (Cash Withdrawal)', dir: 'debit' },
+  '1202': { mne: 'WN', desc: 'ถอนเงิน/ชำระค่าสินค้าหรือบริการ', dir: 'debit' },
+  '1212': { mne: 'TW', desc: 'โอนเงินออก (Transfer Out)', dir: 'debit' },
+  '1501': { mne: 'FE', desc: 'ค่าธรรมเนียมธนาคาร (Bank Fee)', dir: 'debit' },
+  '1502': { mne: 'FE', desc: 'ค่าธรรมเนียมธนาคาร (Bank Fee)', dir: 'debit' },
+  '1801': { mne: 'IN', desc: 'ดอกเบี้ยรับ (Interest)', dir: 'credit' },
+  '1802': { mne: 'IN', desc: 'ดอกเบี้ยรับ (Interest)', dir: 'credit' },
+  '1811': { mne: 'WT', desc: 'ภาษีหัก ณ ที่จ่ายดอกเบี้ย (Withholding Tax)', dir: 'debit' },
+  '1812': { mne: 'WT', desc: 'ภาษีหัก ณ ที่จ่ายดอกเบี้ย (Withholding Tax)', dir: 'debit' },
+};
+
+/** แปลงรหัส TRAN 4 หลักของกรุงศรี (BAY) เป็นประเภทและคำอธิบายมาตรฐาน */
+export function resolveBayTranInfo(
+  tran: string,
+  mne: string,
+  dir: 'debit' | 'credit'
+): { mne: string; desc: string } {
+  if (tran && BAY_TRAN_MAP[tran]) {
+    const info = BAY_TRAN_MAP[tran];
+    return { mne: info.mne, desc: info.desc };
+  }
+  if (mne && MNE_DESC_MAP[mne]) {
+    return { mne, desc: MNE_DESC_MAP[mne].desc };
+  }
+  if (tran) {
+    if (tran.startsWith('16')) {
+      return tran.endsWith('2') && !tran.startsWith('161')
+        ? { mne: 'WN', desc: 'ถอนเงิน/ชำระค่าสินค้าหรือบริการ' }
+        : { mne: 'TW', desc: 'โอนเงินออก (Transfer Out)' };
+    }
+    if (tran.startsWith('17')) {
+      return tran.endsWith('2') && !tran.startsWith('171')
+        ? { mne: 'DN', desc: 'รับฝากเงิน/เงินโอนเข้าบัญชี' }
+        : { mne: 'TN', desc: 'โอนเงินเข้า (Transfer In)' };
+    }
+  }
+  return dir === 'credit'
+    ? { mne: mne || 'TN', desc: 'โอนเงินเข้า (Transfer In)' }
+    : { mne: mne || 'TW', desc: 'โอนเงินออก (Transfer Out)' };
+}
 
 const EN_MONTHS: Record<string, string> = {
   jan: '01', feb: '02', mar: '03', apr: '04', may: '05', jun: '06',
@@ -191,16 +283,19 @@ function normalizeYear(rawYear: string): string {
   return String(y);
 }
 
-/** แยกวันที่จากต้นบรรทัด (รองรับ DD/MM/YYYY, DD-MM-YY, DD MMM YYYY, ไทย DD ม.ค. 68) และแปลงเป็น DD/MM/YYYY */
+/** แยกวันที่จากต้นบรรทัด (รองรับ DD/MM/YYYY, DD-MM-YY, DD.MM.YYYY, DD MMM YYYY, ไทย DD ม.ค. 68) และแปลงเป็น DD/MM/YYYY */
 export function extractDateFromRow(text: string): { date: string; rest: string; matchEnd: number } | null {
-  const s = text.trim();
-  // 1) DD/MM/YYYY หรือ DD-MM-YYYY หรือ DD/MM/YY (อนุญาตเลขลำดับนำหน้า optional หรือเวลาติดกัน)
-  const mNum = s.match(/^(?:\d{1,4}\s+)?(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})(?=\s|$|\d{2}:)/);
+  const s = text.replace(/^[|.,:;'"\-_~`\s]+/, '').trim();
+  // 1) DD/MM/YYYY หรือ DD-MM-YYYY หรือ DD.MM.YYYY หรือ DD/MM/YY (อนุญาตเลขลำดับนำหน้า optional หรือเวลาติดกัน)
+  const mNum = s.match(/^(?:\d{1,4}\s+)?([0-3OoIl]\d|\d)[\/\-.]([01OoIl]\d|\d)[\/\-.]([0-9OoIl]{2,4})(?=\s|$|\d{2}:)/);
   if (mNum) {
-    const dd = parseInt(mNum[1], 10);
-    const mm = parseInt(mNum[2], 10);
-    if (dd >= 1 && dd <= 31 && mm >= 1 && mm <= 12) {
-      const date = `${String(dd).padStart(2, '0')}/${String(mm).padStart(2, '0')}/${normalizeYear(mNum[3])}`;
+    const fixD = (v: string) => v.replace(/[Oo]/g, '0').replace(/[Il]/g, '1');
+    const dd = parseInt(fixD(mNum[1]), 10);
+    const mm = parseInt(fixD(mNum[2]), 10);
+    const yyRaw = fixD(mNum[3]);
+    const yyNum = parseInt(normalizeYear(yyRaw), 10);
+    if (dd >= 1 && dd <= 31 && mm >= 1 && mm <= 12 && yyNum >= 1995 && yyNum <= 2035) {
+      const date = `${String(dd).padStart(2, '0')}/${String(mm).padStart(2, '0')}/${yyNum}`;
       return { date, rest: s.slice(mNum[0].length).trim(), matchEnd: mNum[0].length };
     }
   }
@@ -253,22 +348,30 @@ interface ParsedAmountToken {
 /** ดึงตัวเลขเงินทั้งหมดในแถว (พร้อมเครื่องหมาย +/- หรือ DR/CR และพิกัด X ของแต่ละจำนวนเงิน) */
 function extractAmountsFromRow(row: PageRow, dateEndX: number): ParsedAmountToken[] {
   const out: ParsedAmountToken[] = [];
-  // รูปแบบจำนวนเงิน: [-+]? 1,234.56 [+-]? หรือ 1,234.56 DR/CR
-  const amtPattern = /(?<!\d)([+-]?\s?\d{1,3}(?:,\d{3})*\.\d{2}|[+-]?\s?\d+\.\d{2})([-+]|(?:\s*(?:DR|CR)))?(?!\d)/gi;
+  // รูปแบบจำนวนเงิน: [-+]? 1,234.56 [+-]? หรือ 1,234. 56 หรือ 1,234.56 DR/CR
+  const amtPattern = /(?<!\d)([+-]?\s?\d{1,3}(?:[,.]\d{3})*[.,]\s?\d{2}|[+-]?\s?\d+[.,]\s?\d{2})([-+]|(?:\s*(?:DR|CR)))?(?!\d)/gi;
 
   for (const cell of row.cells) {
     if (cell.xEnd <= dateEndX - 2) continue;
     let m: RegExpExecArray | null;
     amtPattern.lastIndex = 0;
     while ((m = amtPattern.exec(cell.text)) !== null) {
-      const numStr = m[1].replace(/\s+/g, '');
-      const suffix = (m[2] || '').trim().toUpperCase();
-      const cleaned = numStr.replace(/,/g, '');
-      const val = Math.abs(parseFloat(cleaned));
+      const rawToken = m[1].replace(/\s+/g, '');
+      // แยกส่วนจำนวนเต็มกับทศนิยม 2 ตำแหน่งท้าย (รองรับกรณี OCR อ่านจุดเป็นคอมม่า หรือคอมม่าเป็นจุด)
+      const signPrefix = rawToken.startsWith('-') ? '-' : rawToken.startsWith('+') ? '+' : '';
+      const unsigned = rawToken.replace(/^[+-]/, '');
+      const decSepIdx = unsigned.length - 3;
+      if (decSepIdx < 1 || (unsigned[decSepIdx] !== '.' && unsigned[decSepIdx] !== ',')) continue;
+      // ข้ามรูปแบบที่ไม่มีจุดทศนิยมเลยและมีคอมม่าหลายตัวที่ไม่ใช่ 3 หลัก
+      const intPart = unsigned.slice(0, decSepIdx).replace(/[,.]/g, '');
+      const decPart = unsigned.slice(decSepIdx + 1);
+      if (!/^\d+$/.test(intPart) || !/^\d{2}$/.test(decPart)) continue;
+      const val = parseFloat(`${intPart}.${decPart}`);
       if (!Number.isFinite(val)) continue;
+      const suffix = (m[2] || '').trim().toUpperCase();
       let signedHint: 'debit' | 'credit' | null = null;
-      if (numStr.startsWith('-') || suffix === '-' || suffix === 'DR') signedHint = 'debit';
-      else if (numStr.startsWith('+') || suffix === '+' || suffix === 'CR') signedHint = 'credit';
+      if (signPrefix === '-' || suffix === '-' || suffix === 'DR') signedHint = 'debit';
+      else if (signPrefix === '+' || suffix === '+' || suffix === 'CR') signedHint = 'credit';
 
       // ประมาณพิกัด X ของ token ภายใน cell
       const frac = cell.text.length > 0 ? m.index / cell.text.length : 0;
@@ -344,12 +447,13 @@ function extractAccountInfo(
     || fullTopText.match(/\b(\d{3}-\d{1}-\d{4}-\d{2})\b/);
   const account_no = accLabeled ? accLabeled[1].replace(/\s+/g, '') : '-';
 
-  // 2) สาขา
+  // 2) สาขา (รองรับทั้งป้าย "Branch:" และรูปแบบกรุงศรี เช่น "LOTUS'S PATTAYA (NORTH) (0464)")
   let branch = '';
-  for (const r of page1Rows.slice(0, 30)) {
+  for (let i = 0; i < Math.min(45, page1Rows.length); i++) {
+    const r = page1Rows[i];
     const m = r.text.match(/(?:Branch(?:\s*Name)?|สาขา(?:เจ้าของบัญชี)?)\s*[:.]?\s*(.+)/i);
     if (m && m[1]) {
-      let val = m[1]
+      const val = m[1]
         .replace(/(?:Account\s*(?:No|Number|Type)|Currency|Statement|Period|Page|เลขที่บัญชี|ประเภทบัญชี|สกุลเงิน|หน้า)\b.*$/i, '')
         .trim();
       if (val.length >= 2 && val.length <= 80 && !/^[-:]+$/.test(val)) {
@@ -357,16 +461,28 @@ function extractAccountInfo(
         break;
       }
     }
+    // รูปแบบกรุงศรี (BAY): ชื่อสาขาภาษาอังกฤษ/ไทย ตามด้วยรหัสสาขา 4 หลักในวงเล็บ เช่น LOTUS'S PATTAYA (NORTH) (0464)
+    if (!extractDateFromRow(r.text)) {
+      const mBayBr = r.text.match(/([A-Z0-9ก-๛][A-Z0-9ก-๛\s'.,\-()/]{2,60}\(\s*0?\d{3,4}\s*\))/);
+      if (mBayBr && !/TEL|FAX|PHONE|PAGE|ACCOUNT/i.test(mBayBr[1])) {
+        branch = mBayBr[1].replace(/^(?:BRANCH|สาขา)\s*[:.]?\s*/i, '').trim();
+        break;
+      }
+    }
   }
 
   // 3) ชื่อบัญชี
   let account_name = '';
-  for (const r of page1Rows.slice(0, 30)) {
-    const m = r.text.match(/(?:Account\s*Name|Customer\s*Name|ชื่อบัญชี|ชื่อ-สกุล)\s*[:.]?\s*(.+)/i);
-    if (m && m[1]) {
-      const val = m[1]
+  for (let i = 0; i < Math.min(45, page1Rows.length); i++) {
+    const r = page1Rows[i];
+    const m = r.text.match(/(?:Account\s*Name|Customer\s*Name|ชื่อบัญชี|ชื่อ-สกุล)\s*[:.]?\s*(.*)/i);
+    if (m) {
+      let val = (m[1] || '')
         .replace(/(?:Account\s*(?:No|Number|Type)|Branch|Currency|Statement|Period|Page|เลขที่บัญชี|สาขา|ประเภทบัญชี|หน้า)\b.*$/i, '')
         .trim();
+      if (!val && i + 1 < page1Rows.length && !extractDateFromRow(page1Rows[i + 1].text)) {
+        val = page1Rows[i + 1].text.replace(/(?:Account\s*(?:No|Number)|Branch|Page).*$/i, '').trim();
+      }
       if (val.length >= 2 && val.length <= 100 && !/^[-:]+$/.test(val)) {
         account_name = val;
         break;
@@ -375,7 +491,7 @@ function extractAccountInfo(
   }
   // Fallback ชื่อบัญชีแบบหัวจดหมาย (เช่น MISS LING ZHANG / MR. ... / บริษัท ... จำกัด)
   if (!account_name) {
-    for (const r of page1Rows.slice(0, 22)) {
+    for (const r of page1Rows.slice(0, 40)) {
       const t = r.text
         .replace(/(?:Account\s*(?:No|Number|Type)|A\/C\s*No|Statement|Branch|Page|Currency|Period|เลขที่บัญชี|สาขา|ประเภทบัญชี|หน้า)\b.*$/i, '')
         .trim();
@@ -393,24 +509,36 @@ function extractAccountInfo(
     }
   }
 
-  // 4) ยอดยกมาต้นงวด (Beginning Balance / B/F) และยอดปลายงวด (Ending Balance)
+  // 4) ยอดยกมาต้นงวด (Beginning Balance / B/F) — ต้องอยู่บนหน้า 1 ก่อนรายการเดินบัญชีรายการแรกเท่านั้น (ไม่เผลอดึง B/F ของหน้า 20!)
   let explicitBeginningBalance: number | null = null;
   let explicitEndingBalance: number | null = null;
 
-  for (const r of rows) {
+  for (const r of page1Rows) {
     const t = r.text;
-    if (explicitBeginningBalance === null && /(?:brought\s*forward|beginning\s*balance|opening\s*balance|balance\s*b\/f|\bb\/f\b|ยอดยกมา(?:ต้นงวด)?)/i.test(t)) {
+    const isBfRow = /(?:brought\s*forward|beginning\s*balance|opening\s*balance|balance\s*b\/f|\bb\/f\b|ยอดยกมา(?:ต้นงวด)?)/i.test(t);
+    if (isBfRow) {
       const amts = extractAmountsFromRow(r, 0);
       if (amts.length > 0) {
         const last = amts[amts.length - 1];
         explicitBeginningBalance = last.signedHint === 'debit' ? -last.absValue : last.absValue;
       }
+      break;
     }
-    if (/(?:ending\s*balance|closing\s*balance|ยอดคงเหลือปลายงวด|ยอดยกไป(?:สิ้นงวด)?)/i.test(t)) {
+    // ถ้าเจอรายการเดินบัญชีรายการแรกก่อนเจอ B/F ให้หยุดหา B/F (จะคำนวณจากยอดแรกย้อนกลับได้แม่นยำกว่า)
+    if (!isSummaryOrHeaderRow(t) && extractDateFromRow(t) && extractAmountsFromRow(r, 0).length >= 2) {
+      break;
+    }
+  }
+
+  // ยอดคงเหลือปลายงวดจากหน้าสุดท้าย
+  for (let i = rows.length - 1; i >= Math.max(0, rows.length - 40); i--) {
+    const r = rows[i];
+    if (/(?:ending\s*balance|closing\s*balance|ยอดคงเหลือปลายงวด|ยอดยกไป(?:สิ้นงวด)?)/i.test(r.text)) {
       const amts = extractAmountsFromRow(r, 0);
       if (amts.length > 0) {
         const last = amts[amts.length - 1];
         explicitEndingBalance = last.signedHint === 'debit' ? -last.absValue : last.absValue;
+        break;
       }
     }
   }
@@ -452,10 +580,19 @@ export function parseStatementRows(
     tran: string;
     mne: string;
     reference: string;
+    tlr: string;
+    branch: string;
     description: string;
     amounts: ParsedAmountToken[];
     rawLine: string;
   }
+
+  const isValidHHMM = (tk: string): boolean => {
+    if (!/^\d{4}$/.test(tk)) return false;
+    const hh = parseInt(tk.slice(0, 2), 10);
+    const mm = parseInt(tk.slice(2, 4), 10);
+    return hh >= 0 && hh <= 23 && mm >= 0 && mm <= 59;
+  };
 
   const candidates: RawTxCandidate[] = [];
 
@@ -471,22 +608,31 @@ export function parseStatementRows(
     const dateEndX = firstCell ? firstCell.xEnd : 0;
     let amounts = extractAmountsFromRow(row, dateEndX);
 
-    // บางธนาคารวางจำนวนเงินไว้บรรทัดถัดไปที่ไม่มีวันที่ (ห่าง <= 14pt ในหน้าเดียวกัน)
-    if (amounts.length < 2 && i + 1 < rows.length && rows[i + 1].page === row.page && !extractDateFromRow(rows[i + 1].text) && !isSummaryOrHeaderRow(rows[i + 1].text)) {
-      const nextAmts = extractAmountsFromRow(rows[i + 1], 0);
-      if (amounts.length + nextAmts.length >= 2) {
-        amounts = [...amounts, ...nextAmts];
+    // กรณีภาพสแกนเอียงเล็กน้อยจนจำนวนเงินหลุดไปอยู่แถวข้างเคียง (±12pt) ที่ไม่มีวันที่
+    if (amounts.length < 2) {
+      for (const offset of [-1, 1]) {
+        const adj = rows[i + offset];
+        if (!adj || adj.page !== row.page) continue;
+        if (Math.abs(adj.y - row.y) > 12) continue;
+        if (extractDateFromRow(adj.text) || isSummaryOrHeaderRow(adj.text)) continue;
+        const adjAmts = extractAmountsFromRow(adj, 0);
+        if (amounts.length + adjAmts.length >= 2) {
+          amounts = [...amounts, ...adjAmts].sort((a, b) => a.x - b.x);
+          break;
+        }
       }
     }
 
     if (amounts.length < 2) continue;
 
-    // แยกส่วนข้อความก่อนจำนวนเงิน และส่วนหลัง Balance (เช่น รหัสพนักงาน TLR / สาขา BR ใน BAY หรือช่องทางใน KBANK)
+    // แยกส่วนข้อความหลัง Balance (เช่น รหัสพนักงาน TLR.ID เช่น 9925W และสาขา FRBR เช่น 0700 ใน BAY)
     const lastAmtEndX = amounts[amounts.length - 1].xEnd;
     const rightTailCells = row.cells.filter(c => c.x >= lastAmtEndX - 1);
     const rightTailText = rightTailCells.map(c => c.text).join(' ').trim();
     const rightTailTokens = rightTailText ? rightTailText.split(/\s+/).filter(Boolean) : [];
-    const rightIsOnlyShortCodes = rightTailTokens.length > 0 && rightTailTokens.every(tk => /^[A-Z0-9\-/]{1,8}$/i.test(tk) && !/[\u0E00-\u0E7F]/.test(tk));
+    const rightIsOnlyShortCodes = rightTailTokens.length > 0 && rightTailTokens.every(tk => /^[A-Z0-9\-/.]{1,9}$/i.test(tk) && !/[\u0E00-\u0E7F]/.test(tk));
+    const tlr = rightIsOnlyShortCodes && rightTailTokens.length >= 1 ? rightTailTokens[0] : '';
+    const txBranch = rightIsOnlyShortCodes && rightTailTokens.length >= 2 ? rightTailTokens[1] : '';
 
     let middle = dateHit.rest;
     for (const a of amounts) {
@@ -505,8 +651,13 @@ export function parseStatementRows(
       middle = middle.replace(mTime[0], ' ').replace(/\s+/g, ' ').trim();
     }
 
-    // แยก token ในช่วงกลาง (รหัส 4 หลัก / MNE 2-4 ตัวอักษร / เลขอ้างอิง 6-18 หลัก)
+    // แยก token ในช่วงกลาง (เวลา HHMM แบบไม่มีโคลอน / รหัส TRAN 4 หลัก / MNE 2-4 ตัวอักษร / เลขอ้างอิง 6-18 หลัก)
     const tokens = middle.split(' ').filter(Boolean);
+    const early4DigitIndices: number[] = [];
+    for (let ti = 0; ti < Math.min(tokens.length, 6); ti++) {
+      if (/^\d{4}$/.test(tokens[ti])) early4DigitIndices.push(ti);
+    }
+
     let tran = '';
     let mne = '';
     let reference = '';
@@ -517,13 +668,22 @@ export function parseStatementRows(
       const upper = tk.toUpperCase();
 
       // ข้ามวันที่ย้อนหลัง (BKDT เช่น 22/08/2025) หรือขีดคั่น "-"
-      if (tk === '-' || tk === '–' || /^\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4}$/.test(tk)) continue;
+      if (tk === '-' || tk === '–' || /^\d{1,2}[\/\-.]\d{1,2}[\/\-.]\d{2,4}$/.test(tk)) continue;
 
-      if (!tran && /^\d{3,4}$/.test(tk) && ti <= 2) {
+      // กรณี BAY มีเลข 4 หลัก 2 ตัว (เช่น "1539 1712" หรือ "1720 1612"): ตัวแรกคือเวลา HH:MM และตัวที่สองคือรหัส TRAN
+      if (!time && isValidHHMM(tk) && ti <= 2) {
+        const hasAnother4DigitAfter = early4DigitIndices.some(idx => idx > ti);
+        if (hasAnother4DigitAfter || (detectedCode === 'BAY' && !BAY_TRAN_MAP[tk])) {
+          time = `${tk.slice(0, 2)}:${tk.slice(2, 4)}`;
+          continue;
+        }
+      }
+
+      if (!tran && /^\d{3,4}$/.test(tk) && ti <= 4) {
         tran = tk;
         continue;
       }
-      if (!mne && (MNE_DESC_MAP[upper] || (/^[A-Z]{2,4}$/.test(tk) && ti <= 3 && !/^(MR|MS|MRS|DR|CO|LTD|THB|USD|EUR|ATM|CDM|POS|SMS|APP|WEB|KTB|SCB|BBL|BAY|TTB|GSB|UOB)$/i.test(tk)))) {
+      if (!mne && (MNE_DESC_MAP[upper] || (/^[A-Z]{2,4}$/.test(tk) && ti <= 5 && !/^(MR|MS|MRS|DR|CO|LTD|THB|USD|EUR|ATM|CDM|POS|SMS|APP|WEB|KTB|SCB|BBL|BAY|TTB|GSB|UOB)$/i.test(tk)))) {
         mne = upper;
         continue;
       }
@@ -534,10 +694,12 @@ export function parseStatementRows(
       descParts.push(tk);
     }
 
-    let description = descParts.join(' ').trim();
+    // สำหรับ BAY: สเตทเมนต์ไม่มีคอลัมน์คำอธิบายอิสระ เศษข้อความสั้นที่เหลือ (เช่น "™", "T™", "ซ พ้ พ", "ซ ท้") คือ MNE ที่ OCR อ่านเพี้ยน
+    // จึงตัดเศษขยะออกแล้วแปลงจากรหัส TRAN + MNE เป็นคำอธิบายมาตรฐานแทน
+    let description = detectedCode === 'BAY' ? '' : descParts.join(' ').trim();
 
-    // เก็บบรรทัดคำอธิบายต่อท้าย (ถ้าบรรทัดถัดไปในหน้าเดียวกันไม่มีวันที่ ไม่มีจำนวนเงิน และไม่ใช่หัว/ท้ายหน้า)
-    if (!description && i + 1 < rows.length && rows[i + 1].page === row.page) {
+    // เก็บบรรทัดคำอธิบายต่อท้ายสำหรับธนาคารอื่นที่มีข้อความอธิบายบรรทัดถัดไป (เช่น KBANK/SCB/BBL/KTB)
+    if (detectedCode !== 'BAY' && !description && i + 1 < rows.length && rows[i + 1].page === row.page) {
       const nextRow = rows[i + 1];
       const nextTxt = nextRow.text.trim();
       if (
@@ -563,6 +725,8 @@ export function parseStatementRows(
       tran,
       mne,
       reference,
+      tlr,
+      branch: txBranch,
       description,
       amounts,
       rawLine: row.text,
@@ -602,7 +766,8 @@ export function parseStatementRows(
       }
     }
 
-    // 4) รหัสประเภท (MNE) และคำสำคัญในรายละเอียด
+    // 4) รหัส TRAN 4 หลักของ BAY, รหัสประเภท (MNE), และคำสำคัญในรายละเอียด
+    if (detectedCode === 'BAY' && c.tran && BAY_TRAN_MAP[c.tran]) return BAY_TRAN_MAP[c.tran].dir;
     if (c.mne && MNE_DESC_MAP[c.mne]?.dir) return MNE_DESC_MAP[c.mne].dir!;
     if (/รับโอน|เงินเข้า|ฝาก|ดอกเบี้ย|deposit|credit|transfer\s*in|tr\s*fr|cr\b/i.test(c.rawLine)) return 'credit';
     if (/โอนออก|ถอน|ชำระ|จ่าย|ค่าธรรมเนียม|ภาษี|withdraw|debit|transfer\s*out|payment|fee|dr\b/i.test(c.rawLine)) return 'debit';
@@ -648,10 +813,17 @@ export function parseStatementRows(
       else debit = txTok.absValue;
     }
 
-    const description =
-      c.description ||
-      (c.mne && MNE_DESC_MAP[c.mne]?.desc) ||
-      (credit > 0 ? 'รับโอน / เงินฝากเข้า' : 'ถอนเงิน / โอนเงินออก');
+    let finalMne = c.mne;
+    let description = c.description;
+    if (detectedCode === 'BAY') {
+      const resolved = resolveBayTranInfo(c.tran, c.mne, credit > 0 ? 'credit' : 'debit');
+      finalMne = resolved.mne;
+      description = resolved.desc;
+    } else if (!description) {
+      description =
+        (finalMne && MNE_DESC_MAP[finalMne]?.desc) ||
+        (credit > 0 ? 'รับโอน / เงินฝากเข้า' : 'ถอนเงิน / โอนเงินออก');
+    }
 
     transactions.push({
       bank: detectedCode,
@@ -659,8 +831,10 @@ export function parseStatementRows(
       date: c.date,
       time: c.time || undefined,
       tran: c.tran || undefined,
-      mne: c.mne || undefined,
+      mne: finalMne || undefined,
       reference: c.reference || undefined,
+      tlr: c.tlr || undefined,
+      branch: c.branch || undefined,
       debit: debit > 0 ? round2(debit) : null,
       credit: credit > 0 ? round2(credit) : null,
       balance: round2(balance),
@@ -790,25 +964,62 @@ export function buildPageRowsFromTextItems(
 
   if (cells.length === 0) return [];
 
-  // เรียงจากบนลงล่าง แล้วจัดกลุ่มแถวด้วยความต่าง Y <= 3.8 pt
+  // เรียงจากบนลงล่าง แล้วจัดกลุ่มแถวด้วยความต่าง Y <= 4.4 pt
   cells.sort((a, b) => a.y - b.y || a.x - b.x);
   const rowGroups: TextCell[][] = [];
   for (const cell of cells) {
     let matched: TextCell[] | null = null;
-    for (let i = rowGroups.length - 1; i >= Math.max(0, rowGroups.length - 4); i--) {
+    for (let i = rowGroups.length - 1; i >= Math.max(0, rowGroups.length - 5); i--) {
       const grp = rowGroups[i];
       const avgY = grp.reduce((s, c) => s + c.y, 0) / grp.length;
-      if (Math.abs(cell.y - avgY) <= 3.8) {
+      if (Math.abs(cell.y - avgY) <= 4.4) {
         matched = grp;
         break;
       }
-      if (cell.y - avgY > 12) break;
+      if (cell.y - avgY > 14) break;
     }
     if (matched) matched.push(cell);
     else rowGroups.push([cell]);
   }
 
-  return rowGroups.map(grp => {
+  // เชื่อมแถวเอียงจากการสแกน (Skewed-Row Stitching): หากแถวที่มีวันที่ทางซ้ายไม่มีจำนวนเงิน และแถวข้างเคียง (±9pt)
+  // มีเฉพาะคอลัมน์ด้านขวาที่ไม่ทับช่วง X กัน → รวมกลับเป็นแถวเดียวกันเพื่อไม่ให้รายการตกหล่น
+  const stitchedGroups: TextCell[][] = [];
+  const stitchedSrcIndices: number[] = [];
+  const consumed = new Set<number>();
+  const rowTextOf = (grp: TextCell[]) => [...grp].sort((a, b) => a.x - b.x).map(c => c.text).join(' ');
+  const rowAvgY = (grp: TextCell[]) => grp.reduce((s, c) => s + c.y, 0) / grp.length;
+
+  for (let i = 0; i < rowGroups.length; i++) {
+    if (consumed.has(i)) continue;
+    const grp = [...rowGroups[i]];
+    const txt = rowTextOf(grp);
+    if (extractDateFromRow(txt) && !/\d+[.,]\d{2}/.test(txt)) {
+      const gY = rowAvgY(grp);
+      const gMaxX = Math.max(...grp.map(c => c.xEnd));
+      for (const offset of [-1, 1]) {
+        const j = i + offset;
+        if (j < 0 || j >= rowGroups.length || consumed.has(j)) continue;
+        const other = rowGroups[j];
+        if (Math.abs(rowAvgY(other) - gY) > 9.5) continue;
+        const oMinX = Math.min(...other.map(c => c.x));
+        const oTxt = rowTextOf(other);
+        if (oMinX >= gMaxX - 10 && !extractDateFromRow(oTxt) && /\d+[.,]\d{2}/.test(oTxt)) {
+          grp.push(...other);
+          consumed.add(j);
+          if (offset === -1 && stitchedSrcIndices.length > 0 && stitchedSrcIndices[stitchedSrcIndices.length - 1] === j) {
+            stitchedGroups.pop();
+            stitchedSrcIndices.pop();
+          }
+          break;
+        }
+      }
+    }
+    stitchedGroups.push(grp);
+    stitchedSrcIndices.push(i);
+  }
+
+  return stitchedGroups.map(grp => {
     grp.sort((a, b) => a.x - b.x);
     // รวมชิ้นข้อความที่ชิดกันมาก (<= 1.2pt) เป็น cell เดียวกัน และสร้าง text เต็มแถว
     const mergedCells: TextCell[] = [{ ...grp[0] }];
