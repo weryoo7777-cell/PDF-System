@@ -124,6 +124,7 @@ const MNE_DESC_MAP: Record<string, { desc: string; dir?: 'debit' | 'credit' }> =
   DP: { desc: 'ฝากเงินสด (Cash Deposit)', dir: 'credit' },
   CD: { desc: 'ฝากเงินสด (Cash Deposit)', dir: 'credit' },
   DN: { desc: 'รับฝากเงิน/เงินโอนเข้า', dir: 'credit' },
+  BD: { desc: 'รายการปรับปรุงยอดเข้าย้อนหลัง (Backdate Credit)', dir: 'credit' },
   AD: { desc: 'ฝากเงินผ่านตู้ CDM/ATM', dir: 'credit' },
   IN: { desc: 'ดอกเบี้ยรับ (Interest)', dir: 'credit' },
   IT: { desc: 'ดอกเบี้ยรับ (Interest)', dir: 'credit' },
@@ -217,6 +218,8 @@ const BAY_TRAN_MAP: Record<string, { mne: string; desc: string; dir: 'debit' | '
   '1802': { mne: 'IN', desc: 'ดอกเบี้ยรับ (Interest)', dir: 'credit' },
   '1811': { mne: 'WT', desc: 'ภาษีหัก ณ ที่จ่ายดอกเบี้ย (Withholding Tax)', dir: 'debit' },
   '1812': { mne: 'WT', desc: 'ภาษีหัก ณ ที่จ่ายดอกเบี้ย (Withholding Tax)', dir: 'debit' },
+  '1901': { mne: 'BD', desc: 'รายการปรับปรุงยอดเข้าย้อนหลัง (Backdate Credit)', dir: 'credit' },
+  '1902': { mne: 'BD', desc: 'รายการปรับปรุงยอดเข้าย้อนหลัง (Backdate Credit)', dir: 'credit' },
 };
 
 /** แปลงรหัส TRAN 4 หลักของกรุงศรี (BAY) เป็นประเภทและคำอธิบายมาตรฐาน */
@@ -283,13 +286,14 @@ function normalizeYear(rawYear: string): string {
   return String(y);
 }
 
-/** แยกวันที่จากต้นบรรทัด (รองรับ DD/MM/YYYY, DD-MM-YY, DD.MM.YYYY, DD MMM YYYY, ไทย DD ม.ค. 68) และแปลงเป็น DD/MM/YYYY */
+/** แยกวันที่จากต้นบรรทัด (รองรับ DD/MM/YYYY, DD-MM-YY, DD.MM.YYYY, 6 หลัก DDMMYY เช่น 141026, DD MMM YYYY, ไทย DD ม.ค. 68) และแปลงเป็น DD/MM/YYYY */
 export function extractDateFromRow(text: string): { date: string; rest: string; matchEnd: number } | null {
   const s = text.replace(/^[|.,:;'"\-_~`\s]+/, '').trim();
-  // 1) DD/MM/YYYY หรือ DD-MM-YYYY หรือ DD.MM.YYYY หรือ DD/MM/YY (อนุญาตเลขลำดับนำหน้า optional หรือเวลาติดกัน)
-  const mNum = s.match(/^(?:\d{1,4}\s+)?([0-3OoIl]\d|\d)[\/\-.]([01OoIl]\d|\d)[\/\-.]([0-9OoIl]{2,4})(?=\s|$|\d{2}:)/);
+  const fixD = (v: string) => v.replace(/[Oo]/g, '0').replace(/[Il]/g, '1');
+
+  // 1) DD/MM/YYYY หรือ DD-MM-YYYY หรือ DD.MM.YYYY หรือ DD/MM/YY (รองรับเครื่องหมายคั่นเพี้ยนจาก OCR และเวลาติดกันเช่น 04/01/251539)
+  const mNum = s.match(/^(?:\d{1,4}\s+)?([0-3OoIl][0-9OoIl]|\d)[\/\-.|\\,:]([01OoIl][0-9OoIl]|\d)[\/\-.|\\,:]([0-9OoIl]{2,4})(?=\s|$|\d{2}:|\d{4}\b)/);
   if (mNum) {
-    const fixD = (v: string) => v.replace(/[Oo]/g, '0').replace(/[Il]/g, '1');
     const dd = parseInt(fixD(mNum[1]), 10);
     const mm = parseInt(fixD(mNum[2]), 10);
     const yyRaw = fixD(mNum[3]);
@@ -297,6 +301,29 @@ export function extractDateFromRow(text: string): { date: string; rest: string; 
     if (dd >= 1 && dd <= 31 && mm >= 1 && mm <= 12 && yyNum >= 1995 && yyNum <= 2035) {
       const date = `${String(dd).padStart(2, '0')}/${String(mm).padStart(2, '0')}/${yyNum}`;
       return { date, rest: s.slice(mNum[0].length).trim(), matchEnd: mNum[0].length };
+    }
+  }
+  // 1b) วันที่ 6 หลัก/8 หลักไม่มีเครื่องหมายคั่น หรือเครื่องหมายคั่นหลุด 1 ตัว (เช่น BAY รูปแบบใหม่ "141026", "151026", "14/1026", "1410/26", "14102026")
+  const mCompact = s.match(/^([0-3OoIl][0-9OoIl])[\/\-.]?([01OoIl][0-9OoIl])[\/\-.]?([0-9OoIl]{2}(?:[0-9OoIl]{2})?)(?=\s|$)/);
+  if (mCompact) {
+    const dd = parseInt(fixD(mCompact[1]), 10);
+    const mm = parseInt(fixD(mCompact[2]), 10);
+    const yyRaw = fixD(mCompact[3]);
+    const yyNum = parseInt(normalizeYear(yyRaw), 10);
+    if (dd >= 1 && dd <= 31 && mm >= 1 && mm <= 12 && yyNum >= 2010 && yyNum <= 2035) {
+      const date = `${String(dd).padStart(2, '0')}/${String(mm).padStart(2, '0')}/${yyNum}`;
+      return { date, rest: s.slice(mCompact[0].length).trim(), matchEnd: mCompact[0].length };
+    }
+  }
+  // 1c) กรณี OCR อ่านเครื่องหมาย "/" ใน DD/MM/YY เป็น "1", "I", "l" (เช่น "04101125" แทน "04/01/25")
+  const mSlashAsOne = s.match(/^([0-3OoIl][0-9OoIl])[1Il|]([01OoIl][0-9OoIl])[1Il|]([0-9OoIl]{2})(?=\s|$)/);
+  if (mSlashAsOne) {
+    const dd = parseInt(fixD(mSlashAsOne[1]), 10);
+    const mm = parseInt(fixD(mSlashAsOne[2]), 10);
+    const yyNum = parseInt(normalizeYear(fixD(mSlashAsOne[3])), 10);
+    if (dd >= 1 && dd <= 31 && mm >= 1 && mm <= 12 && yyNum >= 2010 && yyNum <= 2035) {
+      const date = `${String(dd).padStart(2, '0')}/${String(mm).padStart(2, '0')}/${yyNum}`;
+      return { date, rest: s.slice(mSlashAsOne[0].length).trim(), matchEnd: mSlashAsOne[0].length };
     }
   }
   // 2) DD MMM YYYY / DD MMM YY (เช่น 22 Aug 2025, 05 JAN 26)
@@ -348,21 +375,26 @@ interface ParsedAmountToken {
 /** ดึงตัวเลขเงินทั้งหมดในแถว (พร้อมเครื่องหมาย +/- หรือ DR/CR และพิกัด X ของแต่ละจำนวนเงิน) */
 function extractAmountsFromRow(row: PageRow, dateEndX: number): ParsedAmountToken[] {
   const out: ParsedAmountToken[] = [];
-  // รูปแบบจำนวนเงิน: [-+]? 1,234.56 [+-]? หรือ 1,234. 56 หรือ 1,234.56 DR/CR
-  const amtPattern = /(?<!\d)([+-]?\s?\d{1,3}(?:[,.]\d{3})*[.,]\s?\d{2}|[+-]?\s?\d+[.,]\s?\d{2})([-+]|(?:\s*(?:DR|CR)))?(?!\d)/gi;
+  // รูปแบบจำนวนเงิน: [-+]? 1,234.56 [+-–—]? หรือกรณีคอมม่าหลักพันจางหาย (เช่น 5761,564.32, 1,052935.34) หรือ 1,234.56 DR/CR
+  // ป้องกันการเผลอจับวันที่แบบจุด (04.01.25) ด้วย (?<![\d.,/-]) และ (?![\d]|[.,]\d)
+  const amtPattern = /(?<![\d.,/-])([+\-–—]?\s?\d+(?:[,.]\d{3,6})*[.,]\s?\d{2})(\s?[+\-–—](?!\s?\d)|(?:\s*(?:DR|CR)))?(?![\d]|[.,]\d)/gi;
 
   for (const cell of row.cells) {
-    if (cell.xEnd <= dateEndX - 2) continue;
+    if (dateEndX > 0 && cell.xEnd <= dateEndX + 0.5) continue;
+    // แก้ตัว O/o ที่ OCR อ่านเพี้ยนจากเลข 0 เฉพาะ token ที่เป็นรูปแบบยอดเงินชัดเจนเท่านั้น (เช่น 2,149.OO- → 2,149.00-)
+    const normalizedCellText = cell.text.replace(
+      /(?<![A-Za-z0-9])([+\-–—]?[0-9Oo]+(?:[,.][0-9Oo]{3,6})*[.,][0-9Oo]{2}[+\-–—]?)(?![A-Za-z0-9])/g,
+      tok => (/\d.*\d/.test(tok) ? tok.replace(/[Oo]/g, '0') : tok)
+    );
     let m: RegExpExecArray | null;
     amtPattern.lastIndex = 0;
-    while ((m = amtPattern.exec(cell.text)) !== null) {
+    while ((m = amtPattern.exec(normalizedCellText)) !== null) {
       const rawToken = m[1].replace(/\s+/g, '');
       // แยกส่วนจำนวนเต็มกับทศนิยม 2 ตำแหน่งท้าย (รองรับกรณี OCR อ่านจุดเป็นคอมม่า หรือคอมม่าเป็นจุด)
-      const signPrefix = rawToken.startsWith('-') ? '-' : rawToken.startsWith('+') ? '+' : '';
-      const unsigned = rawToken.replace(/^[+-]/, '');
+      const signPrefix = /^[\-–—]/.test(rawToken) ? '-' : rawToken.startsWith('+') ? '+' : '';
+      const unsigned = rawToken.replace(/^[+\-–—]/, '');
       const decSepIdx = unsigned.length - 3;
       if (decSepIdx < 1 || (unsigned[decSepIdx] !== '.' && unsigned[decSepIdx] !== ',')) continue;
-      // ข้ามรูปแบบที่ไม่มีจุดทศนิยมเลยและมีคอมม่าหลายตัวที่ไม่ใช่ 3 หลัก
       const intPart = unsigned.slice(0, decSepIdx).replace(/[,.]/g, '');
       const decPart = unsigned.slice(decSepIdx + 1);
       if (!/^\d+$/.test(intPart) || !/^\d{2}$/.test(decPart)) continue;
@@ -370,15 +402,15 @@ function extractAmountsFromRow(row: PageRow, dateEndX: number): ParsedAmountToke
       if (!Number.isFinite(val)) continue;
       const suffix = (m[2] || '').trim().toUpperCase();
       let signedHint: 'debit' | 'credit' | null = null;
-      if (signPrefix === '-' || suffix === '-' || suffix === 'DR') signedHint = 'debit';
+      if (signPrefix === '-' || suffix === '-' || suffix === '–' || suffix === '—' || suffix === 'DR') signedHint = 'debit';
       else if (signPrefix === '+' || suffix === '+' || suffix === 'CR') signedHint = 'credit';
 
       // ประมาณพิกัด X ของ token ภายใน cell
-      const frac = cell.text.length > 0 ? m.index / cell.text.length : 0;
-      const fracEnd = cell.text.length > 0 ? (m.index + m[0].length) / cell.text.length : 1;
+      const frac = normalizedCellText.length > 0 ? m.index / normalizedCellText.length : 0;
+      const fracEnd = normalizedCellText.length > 0 ? (m.index + m[0].length) / normalizedCellText.length : 1;
       const cellW = Math.max(1, cell.xEnd - cell.x);
       out.push({
-        raw: m[0],
+        raw: cell.text.slice(m.index, m.index + m[0].length) || m[0],
         absValue: round2(val),
         signedHint,
         x: cell.x + frac * cellW,
@@ -603,9 +635,9 @@ export function parseStatementRows(
     const dateHit = extractDateFromRow(row.text);
     if (!dateHit) continue;
 
-    // หาพิกัด X สิ้นสุดของคอลัมน์วันที่เพื่อไม่สับสนกับตัวเลขอื่น
+    // หาพิกัด X สิ้นสุดของคอลัมน์วันที่ (ข้าม cell แรกเฉพาะเมื่อ cell แรกมีแค่วันที่ล้วน ไม่ใช่บรรทัดรวมทั้งแถว)
     const firstCell = row.cells[0];
-    const dateEndX = firstCell ? firstCell.xEnd : 0;
+    const dateEndX = firstCell && firstCell.text.length <= dateHit.matchEnd + 2 ? firstCell.xEnd : 0;
     let amounts = extractAmountsFromRow(row, dateEndX);
 
     // กรณีภาพสแกนเอียงเล็กน้อยจนจำนวนเงินหลุดไปอยู่แถวข้างเคียง (±12pt) ที่ไม่มีวันที่
@@ -670,10 +702,14 @@ export function parseStatementRows(
       // ข้ามวันที่ย้อนหลัง (BKDT เช่น 22/08/2025) หรือขีดคั่น "-"
       if (tk === '-' || tk === '–' || /^\d{1,2}[\/\-.]\d{1,2}[\/\-.]\d{2,4}$/.test(tk)) continue;
 
-      // กรณี BAY มีเลข 4 หลัก 2 ตัว (เช่น "1539 1712" หรือ "1720 1612"): ตัวแรกคือเวลา HH:MM และตัวที่สองคือรหัส TRAN
-      if (!time && isValidHHMM(tk) && ti <= 2) {
-        const hasAnother4DigitAfter = early4DigitIndices.some(idx => idx > ti);
-        if (hasAnother4DigitAfter || (detectedCode === 'BAY' && !BAY_TRAN_MAP[tk])) {
+      // กรณี BAY มีเลข 4 หลัก 2 ตัวติดกัน (เช่น "1539 1712" หรือ "1720 1612"): ตัวแรกคือเวลา HH:MM และตัวที่สองคือรหัส TRAN
+      // เวลาจะอยู่หน้า TRAN/MNE เสมอ (ห้ามเผลอจับคอลัมน์ BKDT เช่น "0310" หลัง "1902 BD" มาเป็นเวลา!)
+      if (!time && !tran && !mne && isValidHHMM(tk) && ti <= 2) {
+        const hasAdjacent4DigitNext = Boolean(tokens[ti + 1] && /^\d{4}$/.test(tokens[ti + 1]));
+        const nextTkUpper = (tokens[ti + 1] || '').toUpperCase();
+        const followedByKnownMne = Boolean(MNE_DESC_MAP[nextTkUpper]);
+        const looksLikeBayTran = Boolean(BAY_TRAN_MAP[tk]) || /^1[5-9]\d{2}$/.test(tk);
+        if (hasAdjacent4DigitNext || (detectedCode === 'BAY' && !looksLikeBayTran && !followedByKnownMne)) {
           time = `${tk.slice(0, 2)}:${tk.slice(2, 4)}`;
           continue;
         }
@@ -844,6 +880,23 @@ export function parseStatementRows(
     prevBalance = balance;
   }
 
+  // ซ่อมยอดคงเหลือที่ OCR อ่านผิดเฉพาะจุด 1 แถว (3-Row Exact Balance Sandwich Check):
+  // หาก prevBal + flow[i] + flow[i+1] === nextBal แม่นยำถึงระดับสตางค์ (<= 0.02) แต่ balance[i] ไม่ตรง → ซ่อม balance[i]
+  for (let idx = 1; idx < transactions.length - 1; idx++) {
+    const prevBal = transactions[idx - 1].balance;
+    const cur = transactions[idx];
+    const nxt = transactions[idx + 1];
+    const flowCur = round2((cur.credit || 0) - (cur.debit || 0));
+    const flowNxt = round2((nxt.credit || 0) - (nxt.debit || 0));
+    const expectedCurBal = round2(prevBal + flowCur);
+    if (
+      Math.abs(expectedCurBal - cur.balance) > 0.05 &&
+      Math.abs(round2(expectedCurBal + flowNxt) - nxt.balance) <= 0.02
+    ) {
+      cur.balance = expectedCurBal;
+    }
+  }
+
   // คำนวณยอดยกมาต้นงวด, ผลรวมฝาก/ถอน, ยอดคงเหลือปลายงวด และสรุปรายเดือน
   let beginningBalance = acct.explicitBeginningBalance ?? 0;
   if (acct.explicitBeginningBalance === null && transactions.length > 0) {
@@ -954,36 +1007,42 @@ function clusterAndStitchCellsToPageRows(cells: TextCell[], pageNum: number): Pa
     else rowGroups.push([cell]);
   }
 
-  // เชื่อมแถวเอียงจากการสแกน (Skewed-Row Stitching): หากแถวที่มีวันที่ทางซ้ายไม่มีจำนวนเงิน และแถวข้างเคียง (±10pt)
-  // มีเฉพาะคอลัมน์ด้านขวาที่ไม่ทับช่วง X กัน → รวมกลับเป็นแถวเดียวกันเพื่อไม่ให้รายการตกหล่น
+  // เชื่อมแถวเอียง/กระดาษโค้งจากการสแกน (Skewed-Row Stitching): หากแถวที่มีวันที่ทางซ้ายมีจำนวนเงินไม่ครบ 2 ตัว (0 หรือ 1 ตัว)
+  // และแถวข้างเคียง (±12pt) มีคอลัมน์ด้านขวาที่ไม่ทับช่วง X กันและมีตัวเลขเงิน/คงเหลือ → รวมกลับเป็นแถวเดียวกัน
   const stitchedGroups: TextCell[][] = [];
   const stitchedSrcIndices: number[] = [];
   const consumed = new Set<number>();
   const rowTextOf = (grp: TextCell[]) => [...grp].sort((a, b) => a.x - b.x).map(c => c.text).join(' ');
   const rowAvgY = (grp: TextCell[]) => grp.reduce((s, c) => s + c.y, 0) / grp.length;
+  const countDecimalAmts = (s: string) => (s.match(/\d+[.,]\d{2}/g) || []).length;
 
   for (let i = 0; i < rowGroups.length; i++) {
     if (consumed.has(i)) continue;
     const grp = [...rowGroups[i]];
     const txt = rowTextOf(grp);
-    if (extractDateFromRow(txt) && !/\d+[.,]\d{2}/.test(txt)) {
+    if (extractDateFromRow(txt) && countDecimalAmts(txt) < 2) {
       const gY = rowAvgY(grp);
-      const gMaxX = Math.max(...grp.map(c => c.xEnd));
-      for (const offset of [-1, 1]) {
+      let gMaxX = Math.max(...grp.map(c => c.xEnd));
+      for (const offset of [-1, 1, -2, 2]) {
+        if (countDecimalAmts(rowTextOf(grp)) >= 2) break;
         const j = i + offset;
         if (j < 0 || j >= rowGroups.length || consumed.has(j)) continue;
         const other = rowGroups[j];
-        if (Math.abs(rowAvgY(other) - gY) > 10) continue;
+        const maxDy = Math.abs(offset) === 1 ? 12 : 11;
+        if (Math.abs(rowAvgY(other) - gY) > maxDy) continue;
         const oMinX = Math.min(...other.map(c => c.x));
         const oTxt = rowTextOf(other);
-        if (oMinX >= gMaxX - 10 && !extractDateFromRow(oTxt) && /\d+[.,]\d{2}/.test(oTxt)) {
+        if (oMinX >= gMaxX - 12 && !extractDateFromRow(oTxt) && countDecimalAmts(oTxt) >= 1) {
           grp.push(...other);
+          gMaxX = Math.max(gMaxX, ...other.map(c => c.xEnd));
           consumed.add(j);
-          if (offset === -1 && stitchedSrcIndices.length > 0 && stitchedSrcIndices[stitchedSrcIndices.length - 1] === j) {
-            stitchedGroups.pop();
-            stitchedSrcIndices.pop();
+          if (offset < 0) {
+            const pos = stitchedSrcIndices.lastIndexOf(j);
+            if (pos >= 0) {
+              stitchedGroups.splice(pos, 1);
+              stitchedSrcIndices.splice(pos, 1);
+            }
           }
-          break;
         }
       }
     }
@@ -1011,7 +1070,15 @@ function clusterAndStitchCellsToPageRows(cells: TextCell[], pageNum: number): Pa
       } else if (gap <= 7 && /\d$/.test(prev.text) && /^[,.]\d/.test(cur.text)) {
         prev.text += cur.text;
         prev.xEnd = Math.max(prev.xEnd, cur.xEnd);
-      } else if (gap <= 6 && /\.\d{2}$/.test(prev.text) && /^[+-]$/.test(cur.text)) {
+      } else if (
+        gap <= 5 &&
+        /^[+\-–—]?\d{1,3}(?:,\d{3})*$/.test(prev.text) &&
+        /^\d{3}(?:,\d{3})*[.,]\d{2}[+\-–—]?$/.test(cur.text)
+      ) {
+        // รวมตัวเลขหลักพัน/หลักล้านที่จุลภาคจางหายจนถูกแบ่งเป็น 2 ก้อน เช่น "500" + "000.00-" หรือ "1" + "017,935.34"
+        prev.text = `${prev.text},${cur.text}`;
+        prev.xEnd = Math.max(prev.xEnd, cur.xEnd);
+      } else if (gap <= 6 && /\.\d{2}$/.test(prev.text) && /^[+\-–—]$/.test(cur.text)) {
         // รวมเครื่องหมาย +/- ท้ายยอดเงินของ BAY เช่น "35,000.00" + "+" → "35,000.00+"
         prev.text += cur.text;
         prev.xEnd = Math.max(prev.xEnd, cur.xEnd);
@@ -1128,16 +1195,20 @@ async function ocrCanvasToPageRows(
 
   const invScale = 1 / Math.max(0.5, scale);
   const cells: TextCell[] = [];
-  const pushWord = (wd: any) => {
+  const lineSlopes: number[] = [];
+
+  const pushWord = (wd: any): TextCell | null => {
     const txt = String(wd?.text || '').replace(/\s+/g, ' ').trim();
     const b = wd?.bbox;
-    if (!txt || !b || b.x1 <= b.x0 || b.y1 <= b.y0) return;
-    cells.push({
+    if (!txt || !b || b.x1 <= b.x0 || b.y1 <= b.y0) return null;
+    const c: TextCell = {
       x: b.x0 * invScale,
       xEnd: b.x1 * invScale,
       y: ((b.y0 + b.y1) / 2) * invScale,
       text: txt,
-    });
+    };
+    cells.push(c);
+    return c;
   };
 
   if (Array.isArray(res.data.blocks)) {
@@ -1145,7 +1216,22 @@ async function ocrCanvasToPageRows(
       for (const para of block?.paragraphs || []) {
         for (const line of para?.lines || []) {
           if (Array.isArray(line?.words) && line.words.length > 0) {
-            for (const wd of line.words) pushWord(wd);
+            const lineCells: TextCell[] = [];
+            for (const wd of line.words) {
+              const c = pushWord(wd);
+              if (c) lineCells.push(c);
+            }
+            // คำนวณความเอียงของบรรทัด (slope = dy/dx) จากบรรทัดที่มีข้อความกว้าง >= 140pt และมีอย่างน้อย 4 คำ
+            if (lineCells.length >= 4) {
+              lineCells.sort((a, b) => a.x - b.x);
+              const first = lineCells[0];
+              const last = lineCells[lineCells.length - 1];
+              const dx = last.x - first.x;
+              if (dx >= 140) {
+                const slope = (last.y - first.y) / dx;
+                if (Math.abs(slope) <= 0.08) lineSlopes.push(slope);
+              }
+            }
           } else {
             pushWord(line);
           }
@@ -1153,10 +1239,182 @@ async function ocrCanvasToPageRows(
       }
     }
   }
+
+  // Coordinate Deskew: หากหน้ากระดาษถ่ายรูปเอียง (>= 0.15°) ปรับพิกัด Y ให้ขนานแนวนอน 0° ก่อนจัดกลุ่มแถว
+  if (lineSlopes.length >= 3) {
+    lineSlopes.sort((a, b) => a - b);
+    const medianSlope = lineSlopes[Math.floor(lineSlopes.length / 2)];
+    if (Math.abs(medianSlope) >= 0.0025) {
+      for (const c of cells) {
+        c.y = c.y - medianSlope * c.x;
+      }
+    }
+  }
+
   return clusterAndStitchCellsToPageRows(cells, pageNum);
 }
 
-/** เรนเดอร์หน้า PDF แบบคมชัดคงเส้น anti-aliasing เดิม (ห้ามทำ binarization แรงเพราะจะทำให้ตัวเลขดอตเมทริกซ์ขาด!) */
+/** หมุน Canvas 90° / 180° / 270° (สำหรับหน้าสแกนที่ถูกเซฟตะแคง เช่น หน้า 49 แนวนอน) */
+function rotateCanvas(src: HTMLCanvasElement, degrees: 90 | 180 | 270): HTMLCanvasElement {
+  const dst = document.createElement('canvas');
+  const swap = degrees === 90 || degrees === 270;
+  dst.width = swap ? src.height : src.width;
+  dst.height = swap ? src.width : src.height;
+  const ctx = dst.getContext('2d');
+  if (!ctx) return src;
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillRect(0, 0, dst.width, dst.height);
+  ctx.translate(dst.width / 2, dst.height / 2);
+  ctx.rotate((degrees * Math.PI) / 180);
+  ctx.drawImage(src, -src.width / 2, -src.height / 2);
+  return dst;
+}
+
+/**
+ * ปรับแสงพื้นหลังเฉพาะหน้าภาพถ่ายกล้องที่มีพื้นหลังสีเทา/เงามืด (avgLum < 225) ด้วย Soft Flat-Field Illumination Normalization
+ * หมายเหตุ: หน้าสแกนขาวสะอาด (avgLum >= 225) จะไม่ถูกแตะต้องเลย เพื่อคงความคมชัด anti-aliasing ของฟอนต์ดอตเมทริกซ์ 100%
+ */
+function normalizeDarkPhotoCanvas(canvas: HTMLCanvasElement): void {
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return;
+  const w = canvas.width;
+  const h = canvas.height;
+  if (w < 120 || h < 120) return;
+
+  const imgData = ctx.getImageData(0, 0, w, h);
+  const d = imgData.data;
+
+  // 1) สุ่มตรวจความสว่างเฉลี่ยบริเวณกลางหน้ากระดาษ (15%..85%) — ใช้เวลา < 1ms
+  let lumSum = 0;
+  let lumCnt = 0;
+  const yStart = Math.floor(h * 0.15);
+  const yEnd = Math.floor(h * 0.85);
+  const xStart = Math.floor(w * 0.15);
+  const xEnd = Math.floor(w * 0.85);
+  const step = Math.max(12, Math.floor(Math.min(w, h) / 45));
+  for (let y = yStart; y < yEnd; y += step) {
+    const rowOff = y * w * 4;
+    for (let x = xStart; x < xEnd; x += step) {
+      const i = rowOff + x * 4;
+      lumSum += 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+      lumCnt++;
+    }
+  }
+  const avgLum = lumCnt > 0 ? lumSum / lumCnt : 255;
+  if (avgLum >= 225) return; // หน้าสแกนขาวสะอาดอยู่แล้ว → ไม่ต้องปรับ!
+
+  // 2) ประมาณพื้นหลังท้องถิ่นแบบบล็อก 48×48px (85th percentile) แล้วหารปรับแสงแบบนุ่มนวล (คง anti-aliasing เต็มที่)
+  const bs = 48;
+  const gx = Math.ceil(w / bs);
+  const gy = Math.ceil(h / bs);
+  const bgGrid = new Float32Array(gx * gy);
+  const sampleBuf = new Float32Array(256);
+
+  for (let by = 0; by < gy; by++) {
+    const y0 = by * bs;
+    const y1 = Math.min(h, y0 + bs);
+    for (let bx = 0; bx < gx; bx++) {
+      const x0 = bx * bs;
+      const x1 = Math.min(w, x0 + bs);
+      let n = 0;
+      for (let y = y0; y < y1; y += 4) {
+        const ro = y * w * 4;
+        for (let x = x0; x < x1; x += 4) {
+          const i = ro + x * 4;
+          sampleBuf[n++] = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+        }
+      }
+      const sub = sampleBuf.subarray(0, n);
+      sub.sort();
+      const p85 = n > 0 ? sub[Math.min(n - 1, Math.floor(n * 0.85))] : avgLum;
+      bgGrid[by * gx + bx] = Math.max(40, p85);
+    }
+  }
+
+  for (let y = 0; y < h; y++) {
+    const fy = (y + 0.5) / bs - 0.5;
+    const by0 = Math.max(0, Math.min(gy - 1, Math.floor(fy)));
+    const by1 = Math.min(gy - 1, by0 + 1);
+    const wy = Math.max(0, Math.min(1, fy - by0));
+    const ro = y * w * 4;
+    for (let x = 0; x < w; x++) {
+      const fx = (x + 0.5) / bs - 0.5;
+      const bx0 = Math.max(0, Math.min(gx - 1, Math.floor(fx)));
+      const bx1 = Math.min(gx - 1, bx0 + 1);
+      const wx = Math.max(0, Math.min(1, fx - bx0));
+      const bg =
+        (bgGrid[by0 * gx + bx0] * (1 - wx) + bgGrid[by0 * gx + bx1] * wx) * (1 - wy) +
+        (bgGrid[by1 * gx + bx0] * (1 - wx) + bgGrid[by1 * gx + bx1] * wx) * wy;
+      const i = ro + x * 4;
+      const lum = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+      const r = lum / bg;
+      let v = Math.round(((r - 0.42) / 0.49) * 255);
+      if (v < 0) v = 0;
+      else if (v > 255) v = 255;
+      d[i] = v;
+      d[i + 1] = v;
+      d[i + 2] = v;
+    }
+  }
+
+  ctx.putImageData(imgData, 0, 0);
+}
+
+/** อ่าน OCR พร้อมตรวจจับและหมุนอัตโนมัติหากหน้าถูกสแกนตะแคง 90°/270° (เช่น หน้าแนวนอนในเอกสารแนวตั้ง) */
+async function ocrCanvasWithAutoOrientation(
+  canvas: HTMLCanvasElement,
+  worker: any,
+  pageNum: number,
+  scale: number
+): Promise<PageRow[]> {
+  const countDateRows = (rows: PageRow[]) => rows.filter(r => Boolean(extractDateFromRow(r.text))).length;
+  const isSidewaysLandscape = canvas.width > canvas.height * 1.15;
+
+  if (isSidewaysLandscape) {
+    // สแกนเนอร์มักบันทึกหน้าตะแคงหมุนตามเข็ม 90° → ลองหมุนทวนเข็ม 270° (-90°) ก่อนเป็นอันดับแรก
+    const rot270 = rotateCanvas(canvas, 270);
+    const rows270 = await ocrCanvasToPageRows(rot270, worker, pageNum, scale);
+    rot270.width = 0;
+    rot270.height = 0;
+    const score270 = countDateRows(rows270);
+    if (score270 >= 2) return rows270;
+
+    // ลองหมุน 90° และ 0° (กรณีเป็นสเตทเมนต์แนวนอนจริง) แล้วเลือกทิศทางที่อ่านวันที่ได้มากที่สุด
+    const rot90 = rotateCanvas(canvas, 90);
+    const rows90 = await ocrCanvasToPageRows(rot90, worker, pageNum, scale);
+    rot90.width = 0;
+    rot90.height = 0;
+    const score90 = countDateRows(rows90);
+    if (score90 > score270 && score90 >= 2) return rows90;
+
+    const rows0 = await ocrCanvasToPageRows(canvas, worker, pageNum, scale);
+    const score0 = countDateRows(rows0);
+    if (score0 >= score270 && score0 >= score90) return rows0;
+    return score270 >= score90 ? rows270 : rows90;
+  }
+
+  const rows0 = await ocrCanvasToPageRows(canvas, worker, pageNum, scale);
+  if (countDateRows(rows0) >= 1 || rows0.length < 3) return rows0;
+
+  // Safety fallback: กรณีหน้าแนวตั้งแต่เนื้อหาข้างในตะแคง 90°/270° จนไม่เจอวันที่เลย
+  let bestRows = rows0;
+  let bestScore = 0;
+  for (const deg of [270, 90] as const) {
+    const rot = rotateCanvas(canvas, deg);
+    const candidate = await ocrCanvasToPageRows(rot, worker, pageNum, scale);
+    rot.width = 0;
+    rot.height = 0;
+    const sc = countDateRows(candidate);
+    if (sc > bestScore) {
+      bestScore = sc;
+      bestRows = candidate;
+      if (sc >= 3) break;
+    }
+  }
+  return bestRows;
+}
+
+/** เรนเดอร์หน้า PDF แบบคมชัด (ปรับแสงอัตโนมัติเฉพาะหน้าถ่ายรูปมืด/เทา โดยคงเส้น anti-aliasing ของหน้าสแกนขาวเดิมไว้ 100%) */
 async function renderPageForFastOcr(doc: any, pageNum: number, scale: number): Promise<HTMLCanvasElement | null> {
   const page = await doc.getPage(pageNum);
   const vp = page.getViewport({ scale });
@@ -1168,6 +1426,7 @@ async function renderPageForFastOcr(doc: any, pageNum: number, scale: number): P
   ctx.fillStyle = '#FFFFFF';
   ctx.fillRect(0, 0, canvas.width, canvas.height);
   await page.render({ canvasContext: ctx, viewport: vp }).promise;
+  normalizeDarkPhotoCanvas(canvas);
   return canvas;
 }
 
@@ -1184,8 +1443,9 @@ async function ocrImageFileToRows(file: File): Promise<PageRow[]> {
     const canvas = document.createElement('canvas');
     canvas.width = img.naturalWidth || img.width;
     canvas.height = img.naturalHeight || img.height;
-    const ctx = canvas.getContext('2d')!;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
     ctx.drawImage(img, 0, 0);
+    normalizeDarkPhotoCanvas(canvas);
     const tesseractMod: any = await import('tesseract.js');
     const createWorker = tesseractMod.createWorker || tesseractMod.default?.createWorker;
     if (!createWorker) return [];
@@ -1195,7 +1455,7 @@ async function ocrImageFileToRows(file: File): Promise<PageRow[]> {
       errorHandler: () => { /* ignore */ },
     });
     try { await worker.setParameters({ tessedit_pageseg_mode: '6' }); } catch { /* ignore */ }
-    return await ocrCanvasToPageRows(canvas, worker, 1, 1.5);
+    return await ocrCanvasWithAutoOrientation(canvas, worker, 1, 1.5);
   } finally {
     if (worker) { try { await worker.terminate(); } catch { /* ignore */ } }
     URL.revokeObjectURL(url);
@@ -1240,7 +1500,7 @@ async function ocrScannedPdfPagesToRows(
     if (p1Canvas) {
       firstWorker = await spawnWorker('eng');
       workers.push(firstWorker);
-      const p1Rows = await ocrCanvasToPageRows(p1Canvas, firstWorker, 1, ocrScale);
+      const p1Rows = await ocrCanvasWithAutoOrientation(p1Canvas, firstWorker, 1, ocrScale);
       const p1Text = p1Rows.map(r => r.text).join('\n');
       const detected = detectBankCode(p1Text, bankOverride);
       const hasBayPattern = detected === 'BAY' || /\b(?:BANK\s*OF\s*AYUDHYA|KRUNGSRI|TLR\.?ID|FRBR|1612|1712|1602)\b/i.test(p1Text);
@@ -1257,7 +1517,7 @@ async function ocrScannedPdfPagesToRows(
         workers.length = 0;
         firstWorker = await spawnWorker('tha+eng');
         workers.push(firstWorker);
-        rowsByPage[0] = await ocrCanvasToPageRows(p1Canvas, firstWorker, 1, ocrScale);
+        rowsByPage[0] = await ocrCanvasWithAutoOrientation(p1Canvas, firstWorker, 1, ocrScale);
         startPage = 2;
       }
       p1Canvas.width = 0;
@@ -1297,7 +1557,7 @@ async function ocrScannedPdfPagesToRows(
         if (p > totalPages) break;
         const canvas = await renderPageSerialized(p);
         if (canvas) {
-          rowsByPage[p - 1] = await ocrCanvasToPageRows(canvas, worker, p, ocrScale);
+          rowsByPage[p - 1] = await ocrCanvasWithAutoOrientation(canvas, worker, p, ocrScale);
           canvas.width = 0;
           canvas.height = 0;
         }
